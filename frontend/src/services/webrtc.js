@@ -8,6 +8,7 @@ export class RemoteStreamSession {
     targetBaseUrl = '',
     sessionId,
     isRelay = false,
+    relayUrl = '',
     nativeWidth = 1920,
     nativeHeight = 1080,
     onTelemetry,
@@ -18,6 +19,7 @@ export class RemoteStreamSession {
     this.targetBaseUrl = targetBaseUrl;
     this.sessionId = sessionId;
     this.isRelay = isRelay || targetBaseUrl === 'relay';
+    this.relayUrl = (relayUrl || '').replace(/\/$/, '');
     this.nativeWidth = nativeWidth;
     this.nativeHeight = nativeHeight;
 
@@ -45,6 +47,7 @@ export class RemoteStreamSession {
     this.videoElement = null;
     this.canvasElement = null;
     this.canvasCtx = null;
+    this._connectTimeout = null;
   }
 
   attachElements(videoElem, canvasElem) {
@@ -59,29 +62,37 @@ export class RemoteStreamSession {
     this.onStatusChange('connecting');
     const baseUrl = this.targetBaseUrl || window.location.origin;
 
+    // Watchdog timer: if WebRTC takes longer than 7s (e.g. UDP blocked / Symmetric NAT), fall back to Cloud Relay Stream
+    if (this._connectTimeout) clearTimeout(this._connectTimeout);
+    this._connectTimeout = setTimeout(() => {
+      if (!this.isConnected) {
+        console.warn('[WebRTC] P2P ICE setup delayed (7s). Falling back to WebSocket Stream Bridge...');
+        this._fallbackToWebSocket();
+      }
+    }, 7000);
+
     try {
-      // 1. Fetch ICE servers from host or use Google STUN + OpenRelay TURN for WAN NAT Traversal
+      // 1. Fetch ICE servers from host or use Google & Cloudflare STUN for WAN NAT Traversal
       let iceServers = [
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun2.l.google.com:19302' },
+        { urls: 'stun:stun3.l.google.com:19302' },
+        { urls: 'stun:stun4.l.google.com:19302' },
         { urls: 'stun:stun.cloudflare.com:3478' },
-        {
-          urls: [
-            'turn:openrelay.metered.ca:80',
-            'turn:openrelay.metered.ca:443',
-            'turn:openrelay.metered.ca:443?transport=tcp'
-          ],
-          username: 'openrelay',
-          credential: 'openrelay'
-        }
+        { urls: 'stun:stun.services.mozilla.com' },
+        { urls: 'stun:stun.syncthing.net:3478' }
       ];
-      if (!this.isRelay && baseUrl && !baseUrl.includes('relay')) {
-        try {
-          const infoRes = await fetch(`${baseUrl}/api/info`);
+      try {
+        const infoRes = await fetch('/api/info', {
+          headers: { 'ngrok-skip-browser-warning': 'true' }
+        });
+        if (infoRes.ok) {
           const info = await infoRes.json();
           if (info.ice_servers && info.ice_servers.length > 0) iceServers = info.ice_servers;
-        } catch (_) {}
-      }
+          if (!this.relayUrl && info.cloud_relay_url) this.relayUrl = info.cloud_relay_url;
+        }
+      } catch (_) {}
 
       this.pc = new RTCPeerConnection({ iceServers });
 
@@ -92,6 +103,10 @@ export class RemoteStreamSession {
       });
 
       this.dataChannel.onopen = () => {
+        if (this._connectTimeout) {
+          clearTimeout(this._connectTimeout);
+          this._connectTimeout = null;
+        }
         this.isConnected = true;
         this.protocol = this.isRelay ? 'WebRTC (Cloud Relay P2P)' : 'WebRTC (Direct LAN)';
         this.onStatusChange('connected');
@@ -112,14 +127,22 @@ export class RemoteStreamSession {
         if (this.videoElement && event.track.kind === 'video') {
           this.videoElement.srcObject = event.streams[0] || new MediaStream([event.track]);
           this.videoElement.play().catch((err) => console.warn('Video play error:', err));
+          this._trackVideoFrames();
         }
       };
 
       this.pc.oniceconnectionstatechange = () => {
-        console.log(`[WebRTC] ICE Connection State: ${this.pc.iceConnectionState}`);
-        if (this.pc.iceConnectionState === 'failed') {
+        const state = this.pc ? this.pc.iceConnectionState : '';
+        console.log(`[WebRTC] ICE Connection State: ${state}`);
+        if (state === 'failed') {
           console.warn('[WebRTC] ICE Connection failed. Initiating fallback...');
           this._fallbackToWebSocket();
+        } else if (state === 'disconnected') {
+          setTimeout(() => {
+            if (this.pc && this.pc.iceConnectionState === 'disconnected' && !this.isConnected) {
+              this.disconnect();
+            }
+          }, 4000);
         }
       };
 
@@ -148,7 +171,7 @@ export class RemoteStreamSession {
               this.pc.removeEventListener('icegatheringstatechange', check);
               resolve();
             }
-          }, 3500); // 3.5s gathering ceiling for STUN candidates
+          }, 3500); // 3.5s gathering ceiling for STUN candidates over WAN
         }
       });
 
@@ -188,69 +211,89 @@ export class RemoteStreamSession {
 
     } catch (err) {
       console.warn('[WebRTC] Failed to initialize:', err);
-      if (this.isRelay) {
-        this.onStatusChange('disconnected');
-      } else {
-        this._fallbackToWebSocket();
-      }
+      this._fallbackToWebSocket();
     }
   }
 
   _fallbackToWebSocket() {
     if (this.ws) return;
+    this.protocol = this.isRelay ? 'WebSocket (Cloud Relay Stream)' : 'WebSocket (Direct LAN)';
+
+    let wsUrl;
     if (this.isRelay) {
-      this.onStatusChange('disconnected');
-      return;
+      let rUrl = this.relayUrl || 'https://vvc.alwaysdata.net';
+      if (rUrl.startsWith('https://')) {
+        rUrl = 'wss://' + rUrl.slice(8);
+      } else if (rUrl.startsWith('http://')) {
+        rUrl = 'ws://' + rUrl.slice(7);
+      }
+      wsUrl = `${rUrl.replace(/\/$/, '')}/ws/relay-stream/${encodeURIComponent(this.sessionId)}?role=client`;
+    } else {
+      const baseUrl = this.targetBaseUrl || window.location.origin;
+      wsUrl = `${baseUrl.replace(/^http/, 'ws')}/ws/stream?session_id=${encodeURIComponent(this.sessionId)}`;
     }
-    this.protocol = 'WebSocket (Fallback)';
-    const baseUrl = this.targetBaseUrl || window.location.origin;
-    const wsUrl = `${baseUrl.replace(/^http/, 'ws')}/ws/stream?session_id=${encodeURIComponent(this.sessionId)}`;
 
     console.log(`[Stream] Connecting fallback WebSocket: ${wsUrl}`);
-    this.ws = new WebSocket(wsUrl);
-    this.ws.binaryType = 'arraybuffer';
+    try {
+      this.ws = new WebSocket(wsUrl);
+      this.ws.binaryType = 'arraybuffer';
 
-    this.ws.onopen = () => {
-      this.isConnected = true;
-      this.onStatusChange('connected');
-      this._startTelemetry();
-    };
-
-    this.ws.onmessage = (e) => {
-      if (typeof e.data === 'string') {
-        try {
-          const msg = JSON.parse(e.data);
-          if (msg.type === 'pong') {
-            this.rtt = Math.max(1, Math.round(performance.now() - msg.clientTime));
-            this._pushTelemetry();
-          } else if (msg.type === 'init') {
-            this.nativeWidth = msg.width || this.nativeWidth;
-            this.nativeHeight = msg.height || this.nativeHeight;
-          }
-        } catch (_) {}
-      } else if (e.data instanceof ArrayBuffer) {
-        // Binary JPEG frame packet: [0x01] + [jpeg bytes]
-        const view = new Uint8Array(e.data);
-        if (view[0] === 0x01 && this.canvasCtx) {
-          const blob = new Blob([view.subarray(1)], { type: 'image/jpeg' });
-          createImageBitmap(blob).then((bmp) => {
-            if (this.canvasElement) {
-              if (this.canvasElement.width !== bmp.width || this.canvasElement.height !== bmp.height) {
-                this.canvasElement.width = bmp.width;
-                this.canvasElement.height = bmp.height;
-              }
-              this.canvasCtx.drawImage(bmp, 0, 0);
-              this._frameCount++;
-            }
-          }).catch(() => {});
+      this.ws.onopen = () => {
+        if (this._connectTimeout) {
+          clearTimeout(this._connectTimeout);
+          this._connectTimeout = null;
         }
-      }
-    };
+        this.isConnected = true;
+        this.onStatusChange('connected');
+        this._startTelemetry();
+      };
 
-    this.ws.onclose = () => {
-      this.isConnected = false;
+      this.ws.onmessage = (e) => {
+        if (typeof e.data === 'string') {
+          try {
+            const msg = JSON.parse(e.data);
+            if (msg.type === 'pong') {
+              this.rtt = Math.max(1, Math.round(performance.now() - msg.clientTime));
+              this._pushTelemetry();
+            } else if (msg.type === 'init') {
+              this.nativeWidth = msg.width || this.nativeWidth;
+              this.nativeHeight = msg.height || this.nativeHeight;
+            }
+          } catch (_) {}
+        } else if (e.data instanceof ArrayBuffer) {
+          // Binary JPEG frame packet: [0x01] + [jpeg bytes]
+          const view = new Uint8Array(e.data);
+          if (view[0] === 0x01 && this.canvasCtx) {
+            const blob = new Blob([view.subarray(1)], { type: 'image/jpeg' });
+            createImageBitmap(blob).then((bmp) => {
+              if (this.canvasElement) {
+                if (this.canvasElement.width !== bmp.width || this.canvasElement.height !== bmp.height) {
+                  this.canvasElement.width = bmp.width;
+                  this.canvasElement.height = bmp.height;
+                  this.onFrameUpdate(bmp.width, bmp.height);
+                }
+                this.canvasCtx.drawImage(bmp, 0, 0);
+                this._frameCount++;
+              }
+            }).catch(() => {});
+          }
+        }
+      };
+
+      this.ws.onclose = () => {
+        if (this.isConnected) {
+          this.isConnected = false;
+          this.onStatusChange('disconnected');
+        }
+      };
+
+      this.ws.onerror = (err) => {
+        console.warn('[Stream] WebSocket error:', err);
+      };
+    } catch (wsErr) {
+      console.error('[Stream] Could not open WebSocket fallback:', wsErr);
       this.onStatusChange('disconnected');
-    };
+    }
   }
 
   sendInput(eventObj) {
@@ -269,6 +312,23 @@ export class RemoteStreamSession {
     });
   }
 
+  _trackVideoFrames() {
+    if (!this.videoElement) return;
+    if ('requestVideoFrameCallback' in this.videoElement) {
+      const onFrame = () => {
+        this._frameCount++;
+        if (this.videoElement && this.isConnected) {
+          try {
+            this.videoElement.requestVideoFrameCallback(onFrame);
+          } catch (_) {}
+        }
+      };
+      try {
+        this.videoElement.requestVideoFrameCallback(onFrame);
+      } catch (_) {}
+    }
+  }
+
   _startTelemetry() {
     if (this._telemetryInterval) clearInterval(this._telemetryInterval);
     this._telemetryInterval = setInterval(() => {
@@ -278,6 +338,19 @@ export class RemoteStreamSession {
         this.fps = Math.round(this._frameCount / deltaSec);
         this._frameCount = 0;
         this._lastFpsTime = now;
+      }
+
+      // WebRTC stats query as fallback for browsers without requestVideoFrameCallback
+      if (this.pc && this.pc.connectionState === 'connected' && this.fps === 0) {
+        this.pc.getStats().then((stats) => {
+          stats.forEach((report) => {
+            if (report.type === 'inbound-rtp' && report.kind === 'video') {
+              if (report.framesPerSecond) {
+                this.fps = Math.round(report.framesPerSecond);
+              }
+            }
+          });
+        }).catch(() => {});
       }
 
       // Ping
@@ -302,6 +375,10 @@ export class RemoteStreamSession {
   }
 
   disconnect() {
+    if (this._connectTimeout) {
+      clearTimeout(this._connectTimeout);
+      this._connectTimeout = null;
+    }
     if (this._telemetryInterval) {
       clearInterval(this._telemetryInterval);
       this._telemetryInterval = null;

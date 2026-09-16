@@ -156,7 +156,9 @@ export function LogsModal({
                           className="btn-action"
                           onClick={() => {
                             onClose();
-                            onConnect(remoteId, '', item.remote_ip);
+                            const rawIp = item.remote_ip || '';
+                            const safeIp = (rawIp.includes('127.0.0.1') || rawIp.toLowerCase().includes('localhost')) ? '' : rawIp;
+                            onConnect(remoteId, '', safeIp);
                           }}
                           style={{ padding: '4px 10px', fontSize: '0.76rem' }}
                         >

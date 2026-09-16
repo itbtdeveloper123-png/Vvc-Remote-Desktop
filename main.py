@@ -5,11 +5,15 @@ import socket
 import argparse
 import uvicorn
 from app.config import CONFIG
+from app.core.desktop_helper import init_dpi_awareness
 from app.core.screen_capture import ScreenCaptureEngine
 from app.core.input_injector import Win32InputInjector
 from app.core.security import SessionSecurityManager
 from app.network.signaling import create_app
 from app.network.discovery import PeerDiscovery
+
+# Initialize Windows Per-Monitor DPI Awareness
+init_dpi_awareness()
 
 
 def get_local_ip() -> str:

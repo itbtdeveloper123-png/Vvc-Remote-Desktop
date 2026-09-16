@@ -163,9 +163,12 @@ def create_app(
                 )
                 input_injector.allow_mouse = True
                 input_injector.allow_keyboard = True
+                sid = session.session_id if session else req.session_id
+                if cloud_relay and hasattr(cloud_relay, "start_stream_relay"):
+                    cloud_relay.start_stream_relay(sid, capture_engine, input_injector)
                 return {
                     "status": "accepted",
-                    "session_id": session.session_id if session else req.session_id,
+                    "session_id": sid,
                     "auto_accepted": True
                 }
             else:
@@ -176,6 +179,8 @@ def create_app(
                         if curr and curr.status == "accepted":
                             input_injector.allow_mouse = True
                             input_injector.allow_keyboard = True
+                            if cloud_relay and hasattr(cloud_relay, "start_stream_relay"):
+                                cloud_relay.start_stream_relay(curr.session_id, capture_engine, input_injector)
                             return {
                                 "status": "accepted",
                                 "session_id": curr.session_id
@@ -190,6 +195,8 @@ def create_app(
             sid = data.get("session_id")
             if sid:
                 security_manager.validate_or_create_external_session(sid)
+                if cloud_relay and hasattr(cloud_relay, "start_stream_relay"):
+                    cloud_relay.start_stream_relay(sid, capture_engine, input_injector)
             try:
                 answer = await webrtc_manager.handle_offer(sdp, offer_type)
                 return answer
@@ -283,7 +290,10 @@ def create_app(
         if discovery:
             res = discovery.resolve(clean)
             if res and res.get("type") != "self":
-                return {"success": True, **res}
+                res_url = res.get("url", "")
+                is_our_port = f":{discovery.port}" in res_url and ("127.0.0.1" in res_url or "localhost" in res_url)
+                if not is_our_port:
+                    return {"success": True, **res}
 
         # 2. Direct IP / URL check
         if ":" in clean or (clean.count(".") >= 3 and any(c.isdigit() for c in clean)) or clean.startswith("http"):
@@ -296,7 +306,7 @@ def create_app(
             return {"success": False, "message": "មិនអាចភ្ជាប់ទៅកាន់កុំព្យូទ័រខ្លួនឯងបានទេ (Cannot connect to your own desktop)"}
 
         # 4. Check Central Cloud Relay (Global WAN)
-        relay_url = getattr(CONFIG.network, "central_relay_url", "https://vvc-remote-relay.onrender.com")
+        relay_url = getattr(CONFIG.network, "central_relay_url", "https://vvc.alwaysdata.net")
         if relay_url:
             try:
                 import urllib.request
@@ -425,6 +435,41 @@ def create_app(
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    # --- Central Cloud Relay Settings Endpoints ---
+    @app.get("/api/settings/relay")
+    async def get_relay_settings(request: Request):
+        require_host_authorization(request)
+        current_url = cloud_relay.relay_url if cloud_relay else getattr(CONFIG.network, "central_relay_url", "https://vvc.alwaysdata.net")
+        connected = bool(cloud_relay.connected) if cloud_relay else False
+        return {
+            "success": True,
+            "relay_url": current_url,
+            "connected": connected,
+            "peer_id": security_manager.peer_id
+        }
+
+    @app.post("/api/settings/relay")
+    async def set_relay_settings(req: Request):
+        require_host_authorization(req)
+        try:
+            data = await req.json()
+            raw_url = (data.get("relay_url") or "").strip().rstrip("/")
+            clean_url = raw_url
+            if clean_url and not clean_url.startswith(("http://", "https://")):
+                clean_url = f"https://{clean_url}"
+            from app.core.database import DB
+            DB.set_setting("relay_url", clean_url)
+            CONFIG.network.central_relay_url = clean_url
+            if cloud_relay and hasattr(cloud_relay, "update_relay_url"):
+                cloud_relay.update_relay_url(clean_url)
+            return {
+                "success": True,
+                "relay_url": clean_url,
+                "message": "Relay URL updated successfully"
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     # --- Host Input Permissions ---
     @app.post("/api/permissions")
     async def update_host_permissions(req: Request):
@@ -458,17 +503,22 @@ def create_app(
     async def create_connect_request(req_data: ConnectInitRequest, request: Request):
         client_host = request.client.host if request.client else "Remote Client"
 
-        # Validate that the requested Peer ID matches this host
-        norm_req_id = req_data.peer_id.replace(" ", "").replace("-", "")
+        # Validate that the requested target ID matches this host
         norm_host_id = security_manager.get_normalized_id()
-        if norm_req_id != norm_host_id:
-            return ConnectInitResponse(
-                success=False,
-                message="Target Peer ID not found on this machine."
-            )
+        target_check = req_data.target_id or req_data.peer_id
+        if target_check:
+            norm_target_id = target_check.replace(" ", "").replace("-", "")
+            if norm_target_id and norm_target_id != norm_host_id:
+                return ConnectInitResponse(
+                    success=False,
+                    message="Target Peer ID not found on this machine."
+                )
 
+        requester_id = req_data.client_name or (
+            req_data.peer_id if req_data.peer_id.replace(" ", "").replace("-", "") != norm_host_id else client_host
+        )
         req = security_manager.create_connect_request(
-            peer_id=req_data.peer_id,
+            peer_id=requester_id,
             client_ip=client_host
         )
         # If Auto-Accept is enabled, instantly authorize the full control session!
@@ -559,6 +609,9 @@ def create_app(
             # Immediately enable Full Control on host input injector
             input_injector.allow_mouse = True
             input_injector.allow_keyboard = True
+
+            if cloud_relay and hasattr(cloud_relay, "start_stream_relay"):
+                cloud_relay.start_stream_relay(session.session_id, capture_engine, input_injector)
 
             # Record incoming connection in SQLite database history
             if req:

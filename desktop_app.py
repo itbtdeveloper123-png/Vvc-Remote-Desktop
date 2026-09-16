@@ -32,11 +32,15 @@ from typing import Optional
 import uvicorn
 
 from app.config import CONFIG
+from app.core.desktop_helper import init_dpi_awareness
 from app.core.screen_capture import ScreenCaptureEngine
 from app.core.input_injector import Win32InputInjector
 from app.core.security import SessionSecurityManager
 from app.network.signaling import create_app
 from app.network.discovery import PeerDiscovery
+
+# Initialize Windows Per-Monitor DPI Awareness immediately
+init_dpi_awareness()
 
 
 LOG_FILE = Path(tempfile.gettempdir()) / "vvc_remote.log"
@@ -173,7 +177,7 @@ class DesktopApplication:
 
         # 5. Initialize Cloud Relay Client (Global WAN Signaling)
         self.cloud_relay = None
-        relay_url = getattr(CONFIG.network, "central_relay_url", "https://vvc-remote-relay.onrender.com")
+        relay_url = getattr(CONFIG.network, "central_relay_url", "https://vvc.alwaysdata.net")
         if relay_url:
             try:
                 from app.network.cloud_relay import CloudRelayClient

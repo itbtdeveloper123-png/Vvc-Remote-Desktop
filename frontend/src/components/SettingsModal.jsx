@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { Settings, X, Power, ShieldCheck, Mouse, Keyboard, Sliders, Check, Globe } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Settings, X, Power, ShieldCheck, Mouse, Keyboard, Sliders, Check, Globe, RefreshCw } from 'lucide-react';
+import { fetchRelaySettings, updateRelayUrl } from '../services/api';
 
 export function SettingsModal({
   isOpen,
@@ -11,7 +12,20 @@ export function SettingsModal({
   onToast
 }) {
   const [fps, setFps] = useState('30');
-  const [relayUrl, setRelayUrl] = useState(() => localStorage.getItem('vvc_relay_url') || 'https://vvc-remote-relay.onrender.com');
+  const [relayUrl, setRelayUrl] = useState(() => localStorage.getItem('vvc_relay_url') || hostInfo?.cloud_relay_url || 'https://vvc.alwaysdata.net');
+  const [relayConnected, setRelayConnected] = useState(hostInfo?.cloud_relay_connected ?? false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      fetchRelaySettings().then((data) => {
+        if (data && data.relay_url) {
+          setRelayUrl(data.relay_url);
+          setRelayConnected(data.connected);
+        }
+      }).catch(() => {});
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -20,10 +34,19 @@ export function SettingsModal({
   const autostart = hostInfo?.autostart ?? true;
   const autoAccept = hostInfo?.auto_accept ?? true;
 
-  const handleSave = () => {
-    localStorage.setItem('vvc_relay_url', relayUrl.trim());
-    if (onToast) onToast('Settings saved successfully', 'success');
-    onClose();
+  const handleSave = async () => {
+    const trimmed = relayUrl.trim();
+    localStorage.setItem('vvc_relay_url', trimmed);
+    setSaving(true);
+    try {
+      await updateRelayUrl(trimmed);
+      if (onToast) onToast('Relay server updated and reconnected', 'success');
+    } catch (_) {
+      if (onToast) onToast('Settings saved to browser', 'info');
+    } finally {
+      setSaving(false);
+      onClose();
+    }
   };
 
   return (
@@ -152,23 +175,68 @@ export function SettingsModal({
 
           {/* Global Signaling & Relay Server */}
           <div>
-            <div className="nav-section-title" style={{ paddingLeft: 0, paddingBottom: '8px' }}>
-              Global Signaling Server (ម៉ាស៊ីនមេកណ្តាល)
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: '8px' }}>
+              <div className="nav-section-title" style={{ paddingLeft: 0, paddingBottom: 0 }}>
+                Global Signaling Server (ម៉ាស៊ីនមេកណ្តាល)
+              </div>
+              <span style={{
+                fontSize: '0.72rem',
+                padding: '2px 8px',
+                borderRadius: '4px',
+                background: relayConnected ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                color: relayConnected ? 'var(--emerald)' : 'var(--crimson)',
+                fontWeight: 600
+              }}>
+                {relayConnected ? '● Online & Connected' : '○ Standby'}
+              </span>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <div style={{ position: 'relative' }}>
                 <Globe size={15} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
                 <input
                   type="text"
                   className="input-field"
-                  placeholder="e.g. https://vvc-remote-relay.onrender.com"
+                  placeholder="e.g. https://vvc.alwaysdata.net"
                   value={relayUrl}
                   onChange={(e) => setRelayUrl(e.target.value)}
                   style={{ paddingLeft: '36px', fontSize: '0.86rem' }}
                 />
               </div>
+              {/* Quick Presets */}
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => setRelayUrl('https://vvc.alwaysdata.net')}
+                  style={{
+                    fontSize: '0.72rem',
+                    padding: '3px 8px',
+                    borderRadius: '4px',
+                    border: '1px solid var(--border-subtle)',
+                    background: relayUrl === 'https://vvc.alwaysdata.net' ? 'rgba(239, 68, 68, 0.2)' : 'rgba(255, 255, 255, 0.05)',
+                    color: relayUrl === 'https://vvc.alwaysdata.net' ? '#fff' : 'var(--text-dim)',
+                    cursor: 'pointer'
+                  }}
+                >
+                  ⚡ Alwaysdata (24/7 Cloud)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRelayUrl('https://uncombable-tari-brawly.ngrok-free.dev')}
+                  style={{
+                    fontSize: '0.72rem',
+                    padding: '3px 8px',
+                    borderRadius: '4px',
+                    border: '1px solid var(--border-subtle)',
+                    background: relayUrl === 'https://uncombable-tari-brawly.ngrok-free.dev' ? 'rgba(239, 68, 68, 0.2)' : 'rgba(255, 255, 255, 0.05)',
+                    color: relayUrl === 'https://uncombable-tari-brawly.ngrok-free.dev' ? '#fff' : 'var(--text-dim)',
+                    cursor: 'pointer'
+                  }}
+                >
+                  🚀 ngrok Dedicated
+                </button>
+              </div>
               <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>
-                Leave empty for automatic LAN P2P mode, or enter your free Render/Railway server URL for global cross-network access.
+                Enables remote desktop access globally across different WiFi networks, 4G/5G, and NAT firewalls.
               </div>
             </div>
           </div>

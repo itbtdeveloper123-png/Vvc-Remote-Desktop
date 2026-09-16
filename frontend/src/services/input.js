@@ -3,8 +3,9 @@
  */
 
 export class RemoteInputHandler {
-  constructor(targetElement, sendCallback) {
+  constructor(targetElement, sendCallback, displayElement = null) {
     this.target = targetElement;
+    this.displayElement = displayElement;
     this.send = sendCallback;
     this.isActive = false;
 
@@ -20,8 +21,12 @@ export class RemoteInputHandler {
     this._bindListeners();
   }
 
+  setDisplayElement(element) {
+    this.displayElement = element;
+  }
+
   setNativeResolution(width, height) {
-    if (width && height) {
+    if (width && height && width > 0 && height > 0) {
       this.nativeWidth = width;
       this.nativeHeight = height;
     }
@@ -89,8 +94,9 @@ export class RemoteInputHandler {
   }
 
   _getNormalizedCoordinates(clientX, clientY) {
-    if (!this.target) return { normX: 0.5, normY: 0.5 };
-    const rect = this.target.getBoundingClientRect();
+    const elem = this.displayElement || this.target;
+    if (!elem) return { normX: 0.5, normY: 0.5 };
+    const rect = elem.getBoundingClientRect();
     const elemW = rect.width;
     const elemH = rect.height;
 
@@ -129,17 +135,11 @@ export class RemoteInputHandler {
     const { normX, normY } = this._getNormalizedCoordinates(e.clientX, e.clientY);
     this._pendingMove = { normX, normY };
 
-    if (this.isDragging) {
-      if (!this._rafId) {
-        this._rafId = requestAnimationFrame(() => this._dispatchMouseMove());
-      }
-    } else {
-      const now = performance.now();
-      if (now - this._lastMoveTime >= 8) {
-        this._dispatchMouseMove();
-      } else if (!this._rafId) {
-        this._rafId = requestAnimationFrame(() => this._dispatchMouseMove());
-      }
+    const now = performance.now();
+    if (now - this._lastMoveTime >= 6) {
+      this._dispatchMouseMove();
+    } else if (!this._rafId) {
+      this._rafId = requestAnimationFrame(() => this._dispatchMouseMove());
     }
   }
 

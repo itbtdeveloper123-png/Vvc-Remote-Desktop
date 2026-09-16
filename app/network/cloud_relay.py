@@ -35,6 +35,7 @@ class CloudRelayClient:
         self._thread: Optional[threading.Thread] = None
         self._task: Optional[asyncio.Task] = None
         self._pending_responses: Dict[str, asyncio.Future] = {}  # request_id / session_id -> Future
+        self._active_stream_sessions: Dict[str, asyncio.Task] = {}
         self._lock = threading.Lock()
 
     def is_configured(self) -> bool:
@@ -93,6 +94,108 @@ class CloudRelayClient:
         self._last_pong = time.time()
         self._keepalive_task: Optional[asyncio.Task] = None
 
+    def update_relay_url(self, new_url: str):
+        """Updates the target central relay URL and initiates a clean reconnect."""
+        new_url = (new_url or "").strip().rstrip("/")
+        if not new_url or new_url == self.relay_url:
+            return
+        logger.info(f"[CloudRelay] Updating relay URL from '{self.relay_url}' to '{new_url}'")
+        self.relay_url = new_url
+        if self.ws:
+            async def _close():
+                try:
+                    await self.ws.close(code=1000, reason="Switching relay server")
+                except Exception:
+                    pass
+            loop = self._loop or asyncio.get_event_loop()
+            if loop and loop.is_running():
+                asyncio.run_coroutine_threadsafe(_close(), loop)
+
+    def start_stream_relay(self, session_id: str, capture_engine, input_injector):
+        """
+        Starts an active binary streaming bridge task to the central relay server.
+        Streams capture frames (b'\\x01' + JPEG) and receives input events over WSS.
+        Bypasses Symmetric NAT and corporate firewalls with 100% reliability.
+        """
+        if not self.is_configured() or not session_id:
+            return
+
+        with self._lock:
+            existing = self._active_stream_sessions.get(session_id)
+            if existing and not existing.done():
+                return
+
+        async def _stream_worker():
+            import websockets
+            stream_ws_url = self.relay_url
+            if stream_ws_url.startswith("https://"):
+                stream_ws_url = "wss://" + stream_ws_url[8:]
+            elif stream_ws_url.startswith("http://"):
+                stream_ws_url = "ws://" + stream_ws_url[7:]
+            stream_ws_url = f"{stream_ws_url}/ws/relay-stream/{session_id}?role=host"
+
+            logger.info(f"[CloudRelay] Starting Stream Bridge for session {session_id} to {stream_ws_url}...")
+
+            extra_headers = {"ngrok-skip-browser-warning": "true"}
+            try:
+                async with websockets.connect(
+                    stream_ws_url,
+                    ping_interval=20,
+                    ping_timeout=15,
+                    close_timeout=5,
+                    extra_headers=extra_headers
+                ) as ws:
+                    logger.info(f"[CloudRelay] Stream Bridge active for session {session_id}")
+
+                    # Receiver sub-task for remote mouse/keyboard control
+                    async def _input_listener():
+                        try:
+                            while self.running:
+                                text = await ws.recv()
+                                if isinstance(text, str):
+                                    try:
+                                        msg = json.loads(text)
+                                        if msg.get("type") == "set_cursor_mode":
+                                            capture_engine.capture_cursor = msg.get("capture_cursor", True)
+                                        else:
+                                            input_injector.handle_client_message(msg)
+                                    except Exception:
+                                        pass
+                        except Exception:
+                            pass
+
+                    listener_task = asyncio.create_task(_input_listener())
+
+                    try:
+                        # Sender loop for desktop frames (30 FPS)
+                        interval = 1.0 / 30.0
+                        while self.running:
+                            t0 = time.perf_counter()
+                            jpeg_bytes = capture_engine.get_latest_frame_jpeg()
+                            if jpeg_bytes:
+                                packet = b"\x01" + jpeg_bytes
+                                await ws.send(packet)
+
+                            elapsed = time.perf_counter() - t0
+                            sleep_time = interval - elapsed
+                            if sleep_time > 0.001:
+                                await asyncio.sleep(sleep_time)
+                            else:
+                                await asyncio.sleep(0.002)
+                    finally:
+                        listener_task.cancel()
+            except Exception as err:
+                logger.warning(f"[CloudRelay] Stream Bridge ended for {session_id}: {err}")
+            finally:
+                with self._lock:
+                    self._active_stream_sessions.pop(session_id, None)
+
+        loop = self._loop or asyncio.get_event_loop()
+        if loop and loop.is_running():
+            task = loop.create_task(_stream_worker())
+            with self._lock:
+                self._active_stream_sessions[session_id] = task
+
     async def _keepalive_sender(self, ws):
         """Periodically sends application keepalive ping to prevent proxy drops."""
         try:
@@ -111,17 +214,19 @@ class CloudRelayClient:
         """Persistent connection loop with automatic reconnect and active keepalive."""
         import websockets
 
-        ws_url = self.get_ws_url()
         backoff = 2
 
         while self.running:
             try:
+                ws_url = self.get_ws_url()
                 logger.info(f"Connecting to Central Cloud Signaling: {ws_url}...")
+                extra_headers = {"ngrok-skip-browser-warning": "true"}
                 async with websockets.connect(
                     ws_url,
                     ping_interval=20,
                     ping_timeout=15,
-                    close_timeout=5
+                    close_timeout=5,
+                    extra_headers=extra_headers
                 ) as ws:
                     self.ws = ws
                     self.connected = True

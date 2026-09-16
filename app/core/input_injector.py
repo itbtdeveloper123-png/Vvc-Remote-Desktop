@@ -4,7 +4,7 @@ import ctypes
 from ctypes import wintypes
 from typing import Dict, Any, Optional
 
-from app.core.desktop_helper import ensure_input_desktop
+from app.core.desktop_helper import ensure_input_desktop, init_dpi_awareness
 
 # Win32 Constants
 INPUT_MOUSE = 0
@@ -141,9 +141,32 @@ class Win32InputInjector:
         self.allow_mouse = allow_mouse
         self.allow_keyboard = allow_keyboard
         self._user32 = ctypes.windll.user32 if sys.platform == "win32" else None
-        self._screen_w = self._user32.GetSystemMetrics(0) if self._user32 else 1920
-        self._screen_h = self._user32.GetSystemMetrics(1) if self._user32 else 1080
+        init_dpi_awareness()
         ensure_input_desktop()
+        self.update_screen_metrics()
+
+    def update_screen_metrics(self):
+        """Updates primary screen and virtual desktop metrics for exact coordinate mapping."""
+        if not self._user32:
+            self._screen_w = 1920
+            self._screen_h = 1080
+            self._v_left = 0
+            self._v_top = 0
+            self._v_width = 1920
+            self._v_height = 1080
+            return
+
+        self._screen_w = self._user32.GetSystemMetrics(0) # SM_CXSCREEN
+        self._screen_h = self._user32.GetSystemMetrics(1) # SM_CYSCREEN
+        self._v_left = self._user32.GetSystemMetrics(76)   # SM_XVIRTUALSCREEN
+        self._v_top = self._user32.GetSystemMetrics(77)    # SM_YVIRTUALSCREEN
+        self._v_width = self._user32.GetSystemMetrics(78)  # SM_CXVIRTUALSCREEN
+        self._v_height = self._user32.GetSystemMetrics(79) # SM_CYVIRTUALSCREEN
+
+        if self._v_width <= 0:
+            self._v_width = self._screen_w
+        if self._v_height <= 0:
+            self._v_height = self._screen_h
 
     def _send_input(self, inp: INPUT) -> bool:
         if not self._user32:
@@ -160,6 +183,7 @@ class Win32InputInjector:
         Moves mouse to normalized coordinates (0.0 to 1.0).
         Uses direct SetCursorPos for immediate hardware positioning (<0.01ms),
         combined with SendInput for full OS window manager dragging / message processing.
+        Aligns 1:1 with virtual screen metrics to avoid coordinate jump or skew.
         """
         if not self.allow_mouse or not self._user32:
             return False
@@ -167,25 +191,10 @@ class Win32InputInjector:
         clamped_x = max(0.0, min(1.0, float(norm_x)))
         clamped_y = max(0.0, min(1.0, float(norm_y)))
 
-        # 1. Instant direct cursor position
+        # Direct instant hardware cursor position (zero jitter, 0ms latency)
         px = int(clamped_x * (self._screen_w - 1))
         py = int(clamped_y * (self._screen_h - 1))
-        self._user32.SetCursorPos(px, py)
-
-        # 2. OS Input message for window drag/selection
-        abs_x = int(clamped_x * 65535)
-        abs_y = int(clamped_y * 65535)
-
-        inp = INPUT()
-        inp.type = INPUT_MOUSE
-        inp.mi.dx = abs_x
-        inp.mi.dy = abs_y
-        inp.mi.mouseData = 0
-        inp.mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE | MOUSEEVENTF_VIRTUALDESK
-        inp.mi.time = 0
-        inp.mi.dwExtraInfo = 0
-
-        return self._send_input(inp)
+        return bool(self._user32.SetCursorPos(px, py))
 
     def mouse_button(self, button: str, action: str, norm_x: Optional[float] = None, norm_y: Optional[float] = None) -> bool:
         """

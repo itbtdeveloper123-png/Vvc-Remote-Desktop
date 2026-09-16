@@ -9,7 +9,13 @@ import numpy as np
 import cv2
 import mss
 
-from app.core.desktop_helper import ensure_input_desktop, get_cursor_state, draw_cursor_overlay
+from app.core.desktop_helper import (
+    ensure_input_desktop,
+    get_cursor_state,
+    draw_cursor_overlay,
+    draw_hardware_cursor_hdc,
+    init_dpi_awareness
+)
 from app.config import CONFIG
 
 # Win32 GDI Structures for direct memory DIB capture
@@ -36,7 +42,7 @@ class ScreenCaptureEngine:
     Uses ultra-fast persistent Win32 DIBSection capture (<1ms) with automatic MSS fallback.
     """
 
-    def __init__(self, monitor_index: int = 1, target_fps: int = 60, capture_cursor: bool = True, scale_factor: float = 1.0):
+    def __init__(self, monitor_index: int = 1, target_fps: int = 30, capture_cursor: bool = True, scale_factor: float = 1.0):
         self.monitor_index = monitor_index
         self.target_fps = target_fps
         self.interval = 1.0 / max(1, target_fps)
@@ -60,12 +66,14 @@ class ScreenCaptureEngine:
         self.screen_height = 1080
         self.monitor_left = 0
         self.monitor_top = 0
+        self._last_request_time: float = time.time()
 
         # Initialize monitor info
         self._init_monitor_info()
 
     def _init_monitor_info(self):
         try:
+            init_dpi_awareness()
             ensure_input_desktop()
             if sys.platform == "win32":
                 u32 = ctypes.windll.user32
@@ -136,18 +144,28 @@ class ScreenCaptureEngine:
 
         try:
             while self._running:
+                # If no client has requested frames in the last 2.5 seconds, idle sleep to save CPU
+                if time.time() - self._last_request_time > 2.5:
+                    time.sleep(0.08)
+                    continue
+
                 loop_start = time.perf_counter()
 
                 try:
                     # Instant BitBlt directly into shared DIB memory buffer (<0.1ms)
                     gdi.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, 0, 0, SRCCOPY)
 
+                    # Draw native hardware cursor overlay directly onto memory DC (preserves true shape, alpha, & hotspot)
+                    cursor_drawn = False
+                    if self.capture_cursor:
+                        cursor_drawn = draw_hardware_cursor_hdc(hdc_mem, 0, 0)
+
                     buf = (ctypes.c_uint8 * buf_size).from_address(ppv_bits.value)
                     raw_bgra = np.frombuffer(buf, dtype=np.uint8).reshape((h, w, 4))
                     bgr = cv2.cvtColor(raw_bgra, cv2.COLOR_BGRA2BGR)
 
-                    # Draw hardware cursor overlay
-                    if self.capture_cursor:
+                    # Fallback to software overlay only if hardware DrawIconEx was not applicable
+                    if self.capture_cursor and not cursor_drawn:
                         visible, cur_x, cur_y = get_cursor_state()
                         if visible:
                             draw_cursor_overlay(bgr, cur_x, cur_y, 0, 0)
@@ -212,6 +230,11 @@ class ScreenCaptureEngine:
             mon = monitors[self.monitor_index] if len(monitors) > self.monitor_index else monitors[0]
 
             while self._running:
+                # If no client has requested frames in the last 2.5 seconds, idle sleep to save CPU
+                if time.time() - self._last_request_time > 2.5:
+                    time.sleep(0.08)
+                    continue
+
                 loop_start = time.perf_counter()
                 try:
                     raw = sct.grab(mon)
@@ -243,13 +266,19 @@ class ScreenCaptureEngine:
                 if sleep_time > 0.001:
                     time.sleep(sleep_time)
 
+    def wake_up(self):
+        """Wakes up the capture engine immediately upon client connection."""
+        self._last_request_time = time.time()
+
     def get_latest_frame_bgr(self) -> Optional[np.ndarray]:
-        """Returns the latest captured BGR numpy frame (for WebRTC VideoTrack)."""
+        """Returns the latest captured BGR numpy frame (for WebRTC VideoTrack). Zero-copy."""
+        self._last_request_time = time.time()
         with self._lock:
-            return self._latest_bgr.copy() if self._latest_bgr is not None else None
+            return self._latest_bgr
 
     def get_latest_frame_rgb(self) -> Optional[np.ndarray]:
         """Returns RGB numpy frame."""
+        self._last_request_time = time.time()
         with self._lock:
             if self._latest_bgr is None:
                 return None
@@ -257,6 +286,7 @@ class ScreenCaptureEngine:
 
     def get_latest_frame_jpeg(self) -> Optional[bytes]:
         """Returns on-demand high-quality compressed JPEG bytes (for WebSocket stream)."""
+        self._last_request_time = time.time()
         with self._lock:
             if self._latest_bgr is None:
                 return None

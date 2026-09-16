@@ -675,6 +675,7 @@ body, html {
   gap: 16px;
   z-index: 100;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  cursor: default !important;
 }
 
 .hud-item {
@@ -707,6 +708,7 @@ body, html {
   gap: 8px;
   z-index: 100;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
+  cursor: default !important;
 }
 
 .dock-btn {
@@ -719,7 +721,7 @@ body, html {
   background: transparent;
   border: none;
   color: var(--text-muted);
-  cursor: pointer;
+  cursor: pointer !important;
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
 

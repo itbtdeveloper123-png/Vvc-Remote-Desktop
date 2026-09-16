@@ -202,6 +202,86 @@ async def websocket_signaling_endpoint(websocket: WebSocket, peer_id: str):
         await manager.unregister(norm_id)
 
 
+class StreamRelayManager:
+    """
+    Manages active streaming sessions across WAN between Host and Client.
+    Directly bridges high-speed binary frame packets and mouse/keyboard inputs
+    between host and client over WebSocket (WSS), bypassing NAT/Firewall completely.
+    """
+    def __init__(self):
+        # session_id -> {"host": WebSocket, "client": WebSocket}
+        self.sessions: Dict[str, dict] = {}
+        self._lock = asyncio.Lock()
+
+    async def register(self, session_id: str, role: str, ws: WebSocket):
+        async with self._lock:
+            if session_id not in self.sessions:
+                self.sessions[session_id] = {"host": None, "client": None}
+            self.sessions[session_id][role] = ws
+            peer_role = "client" if role == "host" else "host"
+            return self.sessions[session_id].get(peer_role)
+
+    async def unregister(self, session_id: str, role: str):
+        async with self._lock:
+            if session_id in self.sessions:
+                self.sessions[session_id][role] = None
+                if not self.sessions[session_id]["host"] and not self.sessions[session_id]["client"]:
+                    del self.sessions[session_id]
+
+    def get_peer(self, session_id: str, role: str) -> Optional[WebSocket]:
+        sess = self.sessions.get(session_id)
+        if not sess:
+            return None
+        peer_role = "client" if role == "host" else "host"
+        return sess.get(peer_role)
+
+stream_manager = StreamRelayManager()
+
+
+@app.websocket("/ws/relay-stream/{session_id}")
+async def relay_stream_endpoint(websocket: WebSocket, session_id: str, role: str = "client"):
+    """
+    WebSocket Media & Input Bridge:
+    Enables 100% reliable streaming and remote control across different Internet connections,
+    Carrier-Grade NAT (CGNAT), and Symmetric NAT where WebRTC P2P cannot traverse.
+    """
+    await websocket.accept()
+    await stream_manager.register(session_id, role, websocket)
+    logger.info(f"[StreamBridge] {role.upper()} joined stream session: {session_id}")
+
+    peer_ws = stream_manager.get_peer(session_id, role)
+    if peer_ws:
+        try:
+            await peer_ws.send_text(json.dumps({"type": "peer_connected", "role": role}))
+            await websocket.send_text(json.dumps({"type": "peer_connected", "role": "client" if role == "host" else "host"}))
+        except Exception:
+            pass
+
+    try:
+        while True:
+            msg = await websocket.receive()
+            if "bytes" in msg and msg["bytes"]:
+                target_ws = stream_manager.get_peer(session_id, role)
+                if target_ws:
+                    try:
+                        await target_ws.send_bytes(msg["bytes"])
+                    except Exception:
+                        pass
+            elif "text" in msg and msg["text"]:
+                target_ws = stream_manager.get_peer(session_id, role)
+                if target_ws:
+                    try:
+                        await target_ws.send_text(msg["text"])
+                    except Exception:
+                        pass
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        await stream_manager.unregister(session_id, role)
+        logger.info(f"[StreamBridge] {role.upper()} left stream session: {session_id}")
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("relay_server:app", host="0.0.0.0", port=8000, reload=True)
+

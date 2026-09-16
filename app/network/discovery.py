@@ -165,13 +165,21 @@ class PeerDiscovery:
                 if payload.get("type") == "anydesk_beacon":
                     p_id = payload.get("peer_id")
                     if p_id and p_id != self.norm_id:
+                        beacon_url = payload.get("url") or ""
+                        beacon_port = payload.get("port") or 8000
+                        # If the beacon URL points to localhost or 127.0.0.1, use actual sender IP
+                        if not beacon_url or "127.0.0.1" in beacon_url or "localhost" in beacon_url:
+                            valid_url = f"http://{addr[0]}:{beacon_port}"
+                        else:
+                            valid_url = beacon_url
+
                         with self._lock:
                             self.lan_peers[p_id] = {
                                 "peer_id": p_id,
                                 "display_id": payload.get("display_id"),
-                                "url": payload.get("url"),
+                                "url": valid_url,
                                 "ip": addr[0],
-                                "port": payload.get("port"),
+                                "port": beacon_port,
                                 "timestamp": time.time()
                             }
             except socket.timeout:
@@ -255,13 +263,18 @@ class PeerDiscovery:
             try:
                 with open(PEER_REGISTRY_FILE, "r", encoding="utf-8") as f:
                     local_peers = json.load(f)
+                now = time.time()
                 if clean_id in local_peers:
                     peer = local_peers[clean_id]
-                    return {
-                        "url": peer.get("local_url") or peer.get("url"),
-                        "peer_id": clean_id,
-                        "type": "local"
-                    }
+                    peer_url = peer.get("local_url") or peer.get("url") or ""
+                    # Verify entry is fresh (< 6s) AND NOT listening on our own port
+                    if now - peer.get("timestamp", 0) < 6.0 and peer.get("port") != self.port:
+                        if peer_url and f":{self.port}" not in peer_url:
+                            return {
+                                "url": peer_url,
+                                "peer_id": clean_id,
+                                "type": "local"
+                            }
             except Exception:
                 pass
 
@@ -270,8 +283,14 @@ class PeerDiscovery:
             now = time.time()
             self.lan_peers = {k: v for k, v in self.lan_peers.items() if now - v.get("timestamp", 0) < 6.0}
             if clean_id in self.lan_peers:
+                peer_data = self.lan_peers[clean_id]
+                peer_url = peer_data.get("url", "")
+                if "127.0.0.1" in peer_url or "localhost" in peer_url:
+                    peer_ip = peer_data.get("ip")
+                    if peer_ip and peer_ip != "127.0.0.1":
+                        peer_url = f"http://{peer_ip}:{peer_data.get('port', 8000)}"
                 return {
-                    "url": self.lan_peers[clean_id]["url"],
+                    "url": peer_url,
                     "peer_id": clean_id,
                     "type": "lan"
                 }

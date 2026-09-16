@@ -147,6 +147,12 @@ class WebRTCHostManager:
                         }))
                         return
 
+                    # Handle cursor mode toggle (client smooth cursor vs host stream cursor)
+                    if msg_type == "set_cursor_mode":
+                        capture_cursor = data.get("capture_cursor", True)
+                        self.capture_engine.capture_cursor = capture_cursor
+                        return
+
                     # Handle input control events
                     self.input_injector.handle_client_message(data)
 
@@ -170,6 +176,8 @@ class WebRTCHostManager:
         """
         Accepts remote client SDP offer, creates an answer, and returns local SDP answer.
         """
+        if hasattr(self.capture_engine, "wake_up"):
+            self.capture_engine.wake_up()
         pc = await self.create_peer_connection()
         offer = RTCSessionDescription(sdp=sdp, type=offer_type)
         await pc.setRemoteDescription(offer)
@@ -194,10 +202,10 @@ class WebRTCHostManager:
         # Allow host ICE candidates to gather into local description (STUN reflexive candidates)
         if pc.iceGatheringState != "complete":
             try:
-                for _ in range(24):
+                for _ in range(52):
                     if pc.iceGatheringState == "complete":
                         break
-                    await asyncio.sleep(0.05)
+                    await asyncio.sleep(0.1)
             except Exception:
                 pass
 

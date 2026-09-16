@@ -251,18 +251,25 @@ export default function App() {
     setConnecting(true);
     setConnectStatus('Resolving partner network location...');
 
+    // Filter out localhost/loopback addresses when connecting to a remote ID
+    const isLoopback = explicitIp && (
+      explicitIp.includes('127.0.0.1') ||
+      explicitIp.toLowerCase().includes('localhost')
+    );
+    const effectiveExplicitIp = isLoopback ? '' : explicitIp;
+
     let targetBaseUrl = '';
     let isRelay = false;
-    const isExplicitRelay = explicitIp && (
-      explicitIp.toLowerCase().includes('relay') ||
-      explicitIp === 'Global Cloud Relay'
+    const isExplicitRelay = effectiveExplicitIp && (
+      effectiveExplicitIp.toLowerCase().includes('relay') ||
+      effectiveExplicitIp === 'Global Cloud Relay'
     );
 
     if (isExplicitRelay) {
       isRelay = true;
       targetBaseUrl = 'relay';
-    } else if (explicitIp) {
-      targetBaseUrl = explicitIp.startsWith('http') ? explicitIp : `http://${explicitIp}`;
+    } else if (effectiveExplicitIp) {
+      targetBaseUrl = effectiveExplicitIp.startsWith('http') ? effectiveExplicitIp : `http://${effectiveExplicitIp}`;
     } else {
       try {
         const resolved = await resolvePeer(cleanId);
@@ -278,19 +285,15 @@ export default function App() {
             targetBaseUrl = `http://${host}:${port}`;
           }
         } else {
-          setConnecting(false);
-          setConnectStatus('');
-          showToast(
-            resolved?.message || `រកមិនឃើញកុំព្យូទ័រ '${cleanId}' ឡើយ។ សូមពិនិត្យថាកុំព្យូទ័រដៃគូបានបើកកម្មវិធី Vvc Remote ហើយឬនៅ`,
-            'error'
-          );
-          return;
+          // If LAN resolve did not find peer, seamlessly attempt Cloud Relay
+          console.warn('Local LAN resolution returned not found, attempting Cloud Relay:', resolved?.message);
+          isRelay = true;
+          targetBaseUrl = 'relay';
         }
       } catch (err) {
-        setConnecting(false);
-        setConnectStatus('');
-        showToast(`មិនអាចភ្ជាប់ទៅកាន់ '${cleanId}' បានឡើយ: ${err.message}`, 'error');
-        return;
+        console.warn('resolvePeer error, attempting Cloud Relay:', err);
+        isRelay = true;
+        targetBaseUrl = 'relay';
       }
     }
 
@@ -302,22 +305,28 @@ export default function App() {
         reqRes = await initRelayConnectRequest(cleanId);
       } else {
         try {
-          reqRes = await initConnectRequest(targetBaseUrl, hostInfo?.peer_id || '999999999');
+          reqRes = await initConnectRequest(targetBaseUrl, cleanId, hostInfo?.peer_id);
         } catch (directErr) {
-          // Automatic seamless fallback to Cloud Relay if direct LAN connection fails
-          console.warn('Direct LAN connection failed, falling back to Cloud Relay:', directErr);
-          setConnectStatus('Direct IP unreachable. Connecting via Cloud Relay...');
-          try {
-            const resolved = await resolvePeer(cleanId);
-            if (resolved && resolved.success && (resolved.type === 'relay' || resolved.relay || resolved.online)) {
-              isRelay = true;
-              targetBaseUrl = 'relay';
-              reqRes = await initRelayConnectRequest(cleanId);
-            } else {
-              throw directErr;
+          console.warn('Direct LAN connection thrown error, attempting fallback to Cloud Relay:', directErr);
+          reqRes = { success: false, message: directErr.message };
+        }
+
+        // Automatic seamless fallback to Cloud Relay if direct LAN connection fails or returns "Target Peer ID not found"
+        if (!reqRes || reqRes.success === false) {
+          // If the partner actively declined/rejected, respect their decision
+          if (reqRes?.status !== 'rejected') {
+            console.warn('Direct endpoint unsuccessful (' + (reqRes?.message || 'unknown') + '), attempting Cloud Relay fallback...');
+            setConnectStatus('Direct endpoint unreachable or mismatched. Connecting via Cloud Relay...');
+            try {
+              const relayRes = await initRelayConnectRequest(cleanId);
+              if (relayRes && relayRes.success) {
+                isRelay = true;
+                targetBaseUrl = 'relay';
+                reqRes = relayRes;
+              }
+            } catch (relayErr) {
+              console.warn('Cloud Relay fallback also failed:', relayErr);
             }
-          } catch (_) {
-            throw directErr;
           }
         }
       }
@@ -408,6 +417,7 @@ export default function App() {
       targetBaseUrl: targetBaseUrl,
       sessionId: sessionId || `sess_${Date.now()}`,
       isRelay: isRelay || targetBaseUrl === 'relay',
+      relayUrl: hostInfo?.cloud_relay_url || localStorage.getItem('vvc_relay_url') || '',
       alias: formattedId,
       title: formattedId
     };
@@ -415,8 +425,13 @@ export default function App() {
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTabId);
 
-    // Save history
-    addHistory(peerId, isRelay ? 'Global Cloud Relay' : targetBaseUrl.replace(/^https?:\/\//, '')).then(loadHistory);
+    // Save history without saving loopback IP
+    const historyIp = isRelay
+      ? 'Global Cloud Relay'
+      : (targetBaseUrl.includes('127.0.0.1') || targetBaseUrl.includes('localhost'))
+        ? ''
+        : targetBaseUrl.replace(/^https?:\/\//, '');
+    addHistory(peerId, historyIp).then(loadHistory);
     showToast(`Connected to ${formattedId}${isRelay ? ' (via Cloud Relay)' : ''}`, 'success');
   };
 

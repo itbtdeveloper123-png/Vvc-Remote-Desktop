@@ -230,7 +230,9 @@ export function AddressBookModal({
                       className="btn-primary"
                       onClick={() => {
                         onClose();
-                        onConnect(remoteId, '', item.remote_ip);
+                        const rawIp = item.remote_ip || '';
+                        const safeIp = (rawIp.includes('127.0.0.1') || rawIp.toLowerCase().includes('localhost')) ? '' : rawIp;
+                        onConnect(remoteId, '', safeIp);
                       }}
                       style={{ flex: 1.2, justifyContent: 'center', padding: '6px 12px', fontSize: '0.78rem' }}
                       title="Connect Screen"

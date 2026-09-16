@@ -14,7 +14,10 @@ export function getHostToken() {
 }
 
 function getHostHeaders() {
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = {
+    'Content-Type': 'application/json',
+    'ngrok-skip-browser-warning': 'true'
+  };
   if (cachedHostToken) {
     headers['X-Host-Token'] = cachedHostToken;
   }
@@ -23,7 +26,9 @@ function getHostHeaders() {
 
 // --- Host Identity & Controls ---
 export async function fetchHostInfo() {
-  const res = await fetch('/api/info');
+  const res = await fetch('/api/info', {
+    headers: { 'ngrok-skip-browser-warning': 'true' }
+  });
   if (!res.ok) throw new Error('Failed to fetch host info');
   const data = await res.json();
   if (data.host_token) {
@@ -79,18 +84,41 @@ export async function setAutoAccept(enabled) {
   return await res.json();
 }
 
+export async function fetchRelaySettings() {
+  const res = await fetch('/api/settings/relay', {
+    headers: getHostHeaders()
+  });
+  if (!res.ok) throw new Error('Failed to fetch relay settings');
+  return await res.json();
+}
+
+export async function updateRelayUrl(relayUrl) {
+  const res = await fetch('/api/settings/relay', {
+    method: 'POST',
+    headers: getHostHeaders(),
+    body: JSON.stringify({ relay_url: relayUrl })
+  });
+  if (!res.ok) throw new Error('Failed to update relay URL');
+  return await res.json();
+}
+
 // --- Connection Approval Lifecycle ---
 export async function resolvePeer(target) {
   const res = await fetch(`/api/resolve-peer?target=${encodeURIComponent(target)}`);
   return await res.json();
 }
 
-export async function initConnectRequest(targetBaseUrl, peerId) {
+export async function initConnectRequest(targetBaseUrl, peerId, requesterId = null) {
   const baseUrl = targetBaseUrl || '';
+  const body = {
+    peer_id: peerId,
+    target_id: peerId
+  };
+  if (requesterId) body.client_name = requesterId;
   const res = await fetch(`${baseUrl}/api/connect-request`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ peer_id: peerId })
+    body: JSON.stringify(body)
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));

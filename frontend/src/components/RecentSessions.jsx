@@ -202,7 +202,11 @@ export function RecentSessions({
                 <button
                   type="button"
                   className="btn-action"
-                  onClick={() => onConnect(remoteId, item.remote_ip)}
+                  onClick={() => {
+                    const rawIp = item.remote_ip || '';
+                    const safeIp = (rawIp.includes('127.0.0.1') || rawIp.toLowerCase().includes('localhost')) ? '' : rawIp;
+                    onConnect(remoteId, safeIp);
+                  }}
                   style={{ padding: '6px 12px' }}
                   title="Reconnect"
                 >
