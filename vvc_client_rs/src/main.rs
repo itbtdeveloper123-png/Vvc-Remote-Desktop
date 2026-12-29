@@ -3,6 +3,7 @@
 mod autostart;
 mod capture;
 mod dxgi_capture;
+mod h264_encoder;
 mod input;
 mod relay;
 mod store;

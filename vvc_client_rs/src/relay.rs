@@ -17,6 +17,7 @@ use tokio_tungstenite::{
 };
 
 use crate::capture::{EncodedFrame, ScreenCapturer};
+use crate::h264_encoder::H264Encoder;
 use crate::input::handle_input_message;
 use crate::store::{generate_pin, PersistedData};
 
@@ -376,22 +377,64 @@ fn spawn_host_stream(runtime: AppRuntime, ws_base: String, session_id: String) {
             .name("vvc-capture".to_string())
             .spawn(move || {
                 let mut capturer = ScreenCapturer::new();
+                let mut h264: Option<H264Encoder> = None;
+                let mut h264_failed_count = 0u32;
                 let mut last_motion = Instant::now();
+                let mut last_h264_keep = Instant::now() - Duration::from_secs(10);
                 let mut first_frame = true;
                 let mut needs_sharp_refresh = false;
 
                 while !cap_stop.load(Ordering::Relaxed) {
                     if cap_in_flight.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(3));
+                        std::thread::sleep(Duration::from_millis(2));
                         continue;
                     }
                     let t0 = Instant::now();
-                    let fps = cap_rt.target_fps.load(Ordering::Relaxed).clamp(20, 45);
+                    let fps = cap_rt.target_fps.load(Ordering::Relaxed).clamp(20, 60);
                     let interval = Duration::from_secs_f64(1.0 / fps as f64);
 
-                    // AnyDesk-style dirty-rect tile streaming:
-                    // - Motion delta tiles are tiny (1-5 KB) so we can keep them super crisp (Q80)!
-                    // - 350ms after motion stops: send one crisp full keyframe at Q92 for razor-sharp text.
+                    // Try Windows Media Foundation H.264 stream first (if enabled and healthy)
+                    if h264_failed_count < 3 {
+                        if let Some((bgra, sw, sh, is_new)) = capturer.capture_raw_bgra() {
+                            let need_reinit = h264
+                                .as_ref()
+                                .map(|enc| enc.dims() != (sw & !1, sh & !1))
+                                .unwrap_or(true);
+                            if need_reinit {
+                                h264 = H264Encoder::try_new(sw, sh, fps);
+                                if h264.is_none() {
+                                    h264_failed_count = 3;
+                                }
+                            }
+                            if let Some(ref mut enc) = h264 {
+                                let keepalive = last_h264_keep.elapsed() >= Duration::from_millis(1200);
+                                if is_new || first_frame || keepalive {
+                                    if let Some(pkt) = enc.encode_packet(bgra, sw, sh) {
+                                        first_frame = false;
+                                        last_h264_keep = Instant::now();
+                                        cap_in_flight.store(true, Ordering::Relaxed);
+                                        *cap_frame.lock().unwrap() = Some(pkt);
+                                        cap_notify.notify_one();
+                                        let elapsed = t0.elapsed();
+                                        if elapsed < interval {
+                                            std::thread::sleep(interval - elapsed);
+                                        }
+                                        continue;
+                                    } else {
+                                        h264_failed_count += 1;
+                                    }
+                                } else {
+                                    let elapsed = t0.elapsed();
+                                    if elapsed < interval {
+                                        std::thread::sleep(interval - elapsed);
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+
+                    // Seamless fallback: DXGI + 128x128 Dirty-Rect Tile Diffing ([0x02]) + Q80/Q92 sharpening
                     let do_sharp_refresh =
                         needs_sharp_refresh && last_motion.elapsed().as_millis() >= 350;
                     let force_full = first_frame || do_sharp_refresh;

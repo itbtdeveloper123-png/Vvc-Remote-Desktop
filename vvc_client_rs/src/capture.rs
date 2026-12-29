@@ -145,6 +145,103 @@ impl ScreenCapturer {
         false
     }
 
+    /// Captures the primary screen into the internal tight BGRA buffer (DXGI GPU first, GDI fallback).
+    /// Returns `Some((bgra_slice, width, height, is_new_frame))`.
+    pub fn capture_raw_bgra(&mut self) -> Option<(&[u8], usize, usize, bool)> {
+        if self.dxgi.is_none() && self.last_dxgi_retry.elapsed() >= Duration::from_secs(3) {
+            self.dxgi = DxgiCapturer::try_new();
+            self.last_dxgi_retry = Instant::now();
+        }
+
+        let mut is_new = false;
+        let mut got_dxgi = false;
+        if let Some(ref mut dxgi) = self.dxgi {
+            match dxgi.acquire_frame(16, &mut self.bgra) {
+                DxgiCaptureStatus::Frame { width, height } => {
+                    if self.width as usize != width || self.height as usize != height {
+                        self.width = width as i32;
+                        self.height = height as i32;
+                        self.prev_bgra.resize(width * height * 4, 0);
+                        self.has_prev = false;
+                    }
+                    is_new = true;
+                    got_dxgi = true;
+                }
+                DxgiCaptureStatus::Timeout => {
+                    if !self.bgra.is_empty() && self.width > 0 && self.height > 0 {
+                        return Some((
+                            &self.bgra,
+                            self.width as usize,
+                            self.height as usize,
+                            false,
+                        ));
+                    }
+                    return None;
+                }
+                DxgiCaptureStatus::Unavailable => {
+                    self.dxgi = None;
+                    self.last_dxgi_retry = Instant::now();
+                }
+            }
+        }
+
+        if !got_dxgi {
+            unsafe {
+                let src_w = GetSystemMetrics(SM_CXSCREEN);
+                let src_h = GetSystemMetrics(SM_CYSCREEN);
+                if src_w <= 0 || src_h <= 0 || !self.ensure_resources(src_w, src_h) {
+                    return None;
+                }
+                let ok = BitBlt(
+                    self.hdc_mem,
+                    0,
+                    0,
+                    src_w,
+                    src_h,
+                    self.hdc_screen,
+                    0,
+                    0,
+                    SRCCOPY,
+                );
+                if ok == 0 {
+                    self.release_gdi();
+                    return None;
+                }
+                let mut bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: src_w,
+                        biHeight: -src_h,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB,
+                        biSizeImage: 0,
+                        biXPelsPerMeter: 0,
+                        biYPelsPerMeter: 0,
+                        biClrUsed: 0,
+                        biClrImportant: 0,
+                    },
+                    bmiColors: [std::mem::zeroed(); 1],
+                };
+                let lines = GetDIBits(
+                    self.hdc_mem,
+                    self.hbm,
+                    0,
+                    src_h as u32,
+                    self.bgra.as_mut_ptr() as *mut _,
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                );
+                if lines == 0 {
+                    return None;
+                }
+                is_new = true;
+            }
+        }
+
+        Some((&self.bgra, self.width as usize, self.height as usize, is_new))
+    }
+
     /// Captures the primary screen (GPU DXGI first, automatic Win32 GDI fallback)
     /// and emits either a `[0x01]` full JPEG or `[0x02]` dirty-rect tile delta.
     pub fn capture_delta(&mut self, quality: u8, force_full: bool) -> Option<EncodedFrame> {

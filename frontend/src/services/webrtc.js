@@ -347,6 +347,84 @@ export class RemoteStreamSession {
                 this._frameCount++;
               });
             }
+          } else if (view[0] === 0x03 && view.length > 14 && typeof VideoDecoder !== 'undefined') {
+            // H.264 Annex-B WebCodecs packet:
+            // [0x03][u8 is_key][u16 LE w][u16 LE h][u64 LE ts_us][Annex-B H.264 bytes]
+            const dv = new DataView(e.data);
+            const isKey = dv.getUint8(1) === 1;
+            const frameW = dv.getUint16(2, true);
+            const frameH = dv.getUint16(4, true);
+            const tsUs = Number(dv.getBigUint64(6, true));
+            const nalBytes = view.subarray(14);
+
+            if (!this._h264Decoder || this._h264Decoder.state === 'closed') {
+              this._h264Configured = false;
+              this._h264WaitingKey = true;
+              this._h264Decoder = new VideoDecoder({
+                output: (frame) => {
+                  try {
+                    if (this.canvasElement && this.canvasCtx) {
+                      if (
+                        this.canvasElement.width !== frame.displayWidth ||
+                        this.canvasElement.height !== frame.displayHeight
+                      ) {
+                        this.canvasElement.width = frame.displayWidth;
+                        this.canvasElement.height = frame.displayHeight;
+                        this.nativeWidth = frame.displayWidth;
+                        this.nativeHeight = frame.displayHeight;
+                        this.onFrameUpdate(frame.displayWidth, frame.displayHeight);
+                      }
+                      this.canvasCtx.drawImage(frame, 0, 0);
+                      this._frameCount++;
+                    }
+                  } finally {
+                    frame.close();
+                  }
+                },
+                error: (err) => {
+                  console.warn('[WebCodecs H.264] Decoder error:', err);
+                  this._h264Configured = false;
+                  this._h264WaitingKey = true;
+                }
+              });
+            }
+
+            if (!this._h264Configured || this._h264W !== frameW || this._h264H !== frameH) {
+              try {
+                this._h264Decoder.configure({
+                  codec: 'avc1.42E028',
+                  codedWidth: frameW,
+                  codedHeight: frameH,
+                  optimizeForLatency: true
+                });
+                this._h264Configured = true;
+                this._h264W = frameW;
+                this._h264H = frameH;
+                this._h264WaitingKey = true;
+              } catch (cfgErr) {
+                console.warn('[WebCodecs H.264] Configure failed:', cfgErr);
+                return;
+              }
+            }
+
+            if (this._h264WaitingKey && !isKey) {
+              return;
+            }
+            if (isKey) {
+              this._h264WaitingKey = false;
+            }
+            try {
+              this._h264Decoder.decode(
+                new EncodedVideoChunk({
+                  type: isKey ? 'key' : 'delta',
+                  timestamp: tsUs,
+                  data: nalBytes
+                })
+              );
+            } catch (decErr) {
+              console.warn('[WebCodecs H.264] Decode chunk error:', decErr);
+              this._h264WaitingKey = true;
+            }
           }
         }
       };

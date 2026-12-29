@@ -1,6 +1,6 @@
 [package]
 name = "vvc-remote-client"
-version = "2.4.0"
+version = "2.5.0"
 edition = "2021"
 
 [dependencies]
@@ -25,6 +25,8 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
 ] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
