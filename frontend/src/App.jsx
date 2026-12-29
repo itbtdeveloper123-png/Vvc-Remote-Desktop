@@ -397,7 +397,7 @@ export default function App() {
 
       // If auto-accepted immediately (or relay answered with accept)
       if (reqRes.auto_accepted || reqRes.status === 'accepted') {
-        openSession(cleanId, targetBaseUrl, reqRes.session_id, isRelay);
+        openSession(cleanId, targetBaseUrl, reqRes.session_id, isRelay, reqRes.direct_url || '');
         return;
       }
 
@@ -456,7 +456,7 @@ export default function App() {
     showToast('Connection request cancelled', 'info');
   };
 
-  const openSession = (peerId, targetBaseUrl, sessionId, isRelay = false) => {
+  const openSession = (peerId, targetBaseUrl, sessionId, isRelay = false, directUrl = '') => {
     setConnecting(false);
     setConnectStatus('');
     setPendingReq({ id: null, baseUrl: '', targetId: '' });
@@ -471,6 +471,7 @@ export default function App() {
       sessionId: sessionId || `sess_${Date.now()}`,
       isRelay: isRelay || targetBaseUrl === 'relay',
       relayUrl: hostInfo?.cloud_relay_url || localStorage.getItem('vvc_relay_url') || '',
+      directUrl: directUrl || '',
       alias: formattedId,
       title: formattedId
     };

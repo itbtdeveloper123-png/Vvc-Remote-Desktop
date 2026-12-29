@@ -86,6 +86,268 @@ pub struct AppRuntime {
     pub pending_responses: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
     pub signal_tx: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>>,
     pub reconnect_tx: mpsc::UnboundedSender<()>,
+    pub direct_port: Arc<AtomicU32>,
+    pub direct_url_base: Arc<Mutex<Option<String>>>,
+    pub direct_sessions: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+}
+
+fn detect_direct_host_ip() -> Option<String> {
+    // Prefer Tailscale IPv4 (100.x.y.z) for 1-hop global P2P across Tailnet!
+    if let Ok(out) = std::process::Command::new("tailscale")
+        .args(["ip", "-4"])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if let Some(first) = s.lines().next() {
+                let ip = first.trim();
+                if ip.starts_with("100.") {
+                    return Some(ip.to_string());
+                }
+            }
+        }
+    }
+    // Fallback to primary LAN IP
+    std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| {
+            s.connect("8.8.8.8:80")?;
+            Ok(s.local_addr()?.ip().to_string())
+        })
+        .ok()
+        .filter(|ip| !ip.starts_with("127."))
+}
+
+fn start_direct_p2p_server(rt: AppRuntime) {
+    tokio::spawn(async move {
+        use axum::{
+            extract::{ws::WebSocketUpgrade, Path as AxumPath, State},
+            response::IntoResponse,
+            routing::get,
+            Router,
+        };
+        use std::net::SocketAddr;
+
+        let addr = SocketAddr::from(([0, 0, 0, 0], 8810));
+        let listener = match tokio::net::TcpListener::bind(addr).await {
+            Ok(l) => l,
+            Err(_) => match tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await
+            {
+                Ok(l) => l,
+                Err(_) => return,
+            },
+        };
+        let port = match listener.local_addr() {
+            Ok(a) => a.port(),
+            Err(_) => return,
+        };
+        rt.direct_port.store(port as u32, Ordering::Relaxed);
+        if let Some(ip) = detect_direct_host_ip() {
+            *rt.direct_url_base.lock().unwrap() = Some(format!("ws://{ip}:{port}"));
+        }
+
+        async fn direct_ws_handler(
+            ws: WebSocketUpgrade,
+            State(rt): State<AppRuntime>,
+            AxumPath(session_id): AxumPath<String>,
+        ) -> impl IntoResponse {
+            ws.on_upgrade(move |socket| async move {
+                // Mark session as active on Direct P2P so any Relay loop for the same sid stops immediately
+                let cancel_flag = rt
+                    .direct_sessions
+                    .lock()
+                    .unwrap()
+                    .remove(&session_id);
+                if let Some(flag) = cancel_flag {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                handle_direct_axum_stream(socket, rt).await;
+            })
+        }
+
+        let app = Router::new()
+            .route("/ws/direct-stream/{session_id}", get(direct_ws_handler))
+            .with_state(rt);
+        let _ = axum::serve(listener, app).await;
+    });
+}
+
+async fn handle_direct_axum_stream(socket: axum::extract::ws::WebSocket, runtime: AppRuntime) {
+    use axum::extract::ws::Message as AMsg;
+
+    runtime.active_streams.fetch_add(1, Ordering::Relaxed);
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let (pong_tx, mut pong_rx) = mpsc::unbounded_channel::<String>();
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_rx = stop_flag.clone();
+    let rt_rx = runtime.clone();
+
+    let rx_task = tokio::spawn(async move {
+        while let Some(Ok(msg)) = ws_rx.next().await {
+            match msg {
+                AMsg::Text(text) => {
+                    if let Ok(data) = serde_json::from_str::<Value>(&text) {
+                        if data.get("type").and_then(|v| v.as_str()) == Some("ping") {
+                            let pong = json!({
+                                "type": "pong",
+                                "clientTime": data.get("time").cloned().unwrap_or(Value::Null)
+                            });
+                            let _ = pong_tx.send(pong.to_string());
+                        } else {
+                            let am = rt_rx.allow_mouse.load(Ordering::Relaxed);
+                            let ak = rt_rx.allow_keyboard.load(Ordering::Relaxed);
+                            handle_input_message(&data, am, ak);
+                        }
+                    }
+                }
+                AMsg::Close(_) => break,
+                _ => {}
+            }
+        }
+        stop_rx.store(true, Ordering::Relaxed);
+    });
+
+    let latest_frame: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+    let frame_notify = Arc::new(tokio::sync::Notify::new());
+    let frame_in_flight = Arc::new(AtomicBool::new(false));
+    spawn_capture_thread(
+        runtime.clone(),
+        stop_flag.clone(),
+        latest_frame.clone(),
+        frame_notify.clone(),
+        frame_in_flight.clone(),
+    );
+
+    while !stop_flag.load(Ordering::Relaxed) {
+        tokio::select! {
+            maybe_pong = pong_rx.recv() => {
+                if let Some(pong_str) = maybe_pong {
+                    if ws_tx.send(AMsg::Text(pong_str.into())).await.is_err() {
+                        stop_flag.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            }
+            _ = frame_notify.notified() => {
+                let pkt_opt = latest_frame.lock().unwrap().take();
+                if let Some(pkt) = pkt_opt {
+                    let res = ws_tx.send(AMsg::Binary(pkt.into())).await;
+                    frame_in_flight.store(false, Ordering::Relaxed);
+                    if res.is_err() {
+                        stop_flag.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                } else {
+                    frame_in_flight.store(false, Ordering::Relaxed);
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+        }
+    }
+
+    rx_task.abort();
+    runtime.active_streams.fetch_sub(1, Ordering::Relaxed);
+}
+
+fn spawn_capture_thread(
+    cap_rt: AppRuntime,
+    cap_stop: Arc<AtomicBool>,
+    cap_frame: Arc<Mutex<Option<Vec<u8>>>>,
+    cap_notify: Arc<tokio::sync::Notify>,
+    cap_in_flight: Arc<AtomicBool>,
+) {
+    std::thread::Builder::new()
+        .name("vvc-capture".to_string())
+        .spawn(move || {
+            let mut capturer = ScreenCapturer::new();
+            let mut h264: Option<H264Encoder> = None;
+            let mut h264_failed_count = 0u32;
+            let mut last_motion = Instant::now();
+            let mut last_h264_keep = Instant::now() - Duration::from_secs(10);
+            let mut first_frame = true;
+            let mut needs_sharp_refresh = false;
+
+            while !cap_stop.load(Ordering::Relaxed) {
+                if cap_in_flight.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                let t0 = Instant::now();
+                let fps = cap_rt.target_fps.load(Ordering::Relaxed).clamp(20, 60);
+                let interval = Duration::from_secs_f64(1.0 / fps as f64);
+
+                if h264_failed_count < 3 {
+                    if let Some((bgra, sw, sh, is_new)) = capturer.capture_raw_bgra() {
+                        let need_reinit = h264
+                            .as_ref()
+                            .map(|enc| enc.dims() != (sw & !1, sh & !1))
+                            .unwrap_or(true);
+                        if need_reinit {
+                            h264 = H264Encoder::try_new(sw, sh, fps);
+                            if h264.is_none() {
+                                h264_failed_count = 3;
+                            }
+                        }
+                        if let Some(ref mut enc) = h264 {
+                            let keepalive =
+                                last_h264_keep.elapsed() >= Duration::from_millis(1200);
+                            if is_new || first_frame || keepalive {
+                                if let Some(pkt) = enc.encode_packet(bgra, sw, sh) {
+                                    first_frame = false;
+                                    last_h264_keep = Instant::now();
+                                    cap_in_flight.store(true, Ordering::Relaxed);
+                                    *cap_frame.lock().unwrap() = Some(pkt);
+                                    cap_notify.notify_one();
+                                    let elapsed = t0.elapsed();
+                                    if elapsed < interval {
+                                        std::thread::sleep(interval - elapsed);
+                                    }
+                                    continue;
+                                } else {
+                                    h264_failed_count += 1;
+                                }
+                            } else {
+                                let elapsed = t0.elapsed();
+                                if elapsed < interval {
+                                    std::thread::sleep(interval - elapsed);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                let do_sharp_refresh =
+                    needs_sharp_refresh && last_motion.elapsed().as_millis() >= 350;
+                let force_full = first_frame || do_sharp_refresh;
+                let quality = if do_sharp_refresh { 92 } else { 80 };
+
+                if let Some(frame) = capturer.capture_delta(quality, force_full) {
+                    let pkt = match frame {
+                        EncodedFrame::Full { packet, .. } => {
+                            if do_sharp_refresh {
+                                needs_sharp_refresh = false;
+                            }
+                            packet
+                        }
+                        EncodedFrame::Delta { packet, .. } => {
+                            last_motion = Instant::now();
+                            needs_sharp_refresh = true;
+                            packet
+                        }
+                    };
+                    first_frame = false;
+                    cap_in_flight.store(true, Ordering::Relaxed);
+                    *cap_frame.lock().unwrap() = Some(pkt);
+                    cap_notify.notify_one();
+                }
+
+                let elapsed = t0.elapsed();
+                if elapsed < interval {
+                    std::thread::sleep(interval - elapsed);
+                }
+            }
+        })
+        .ok();
 }
 
 impl AppRuntime {
@@ -112,7 +374,12 @@ impl AppRuntime {
             pending_responses: Arc::new(Mutex::new(HashMap::new())),
             signal_tx: Arc::new(Mutex::new(None)),
             reconnect_tx,
+            direct_port: Arc::new(AtomicU32::new(0)),
+            direct_url_base: Arc::new(Mutex::new(None)),
+            direct_sessions: Arc::new(Mutex::new(HashMap::new())),
         };
+
+        start_direct_p2p_server(rt.clone());
 
         let me = rt.clone();
         tokio::spawn(async move {
@@ -198,16 +465,41 @@ impl AppRuntime {
                                     let req_id = data.get("request_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                                     // Unattended mode: always accept immediately with zero approval popup.
                                     let sid = format!("sess_{}", now_ms());
-                                    let resp = json!({
+                                    let direct_url = me
+                                        .direct_url_base
+                                        .lock()
+                                        .unwrap()
+                                        .as_ref()
+                                        .map(|b| format!("{b}/ws/direct-stream/{sid}"));
+                                    let mut resp_obj = json!({
                                         "type": "connect_response",
                                         "to": from,
                                         "request_id": req_id,
                                         "status": "accepted",
                                         "session_id": sid,
                                         "auto_accepted": true
-                                    }).to_string();
-                                    let _ = out_tx.send(resp);
-                                    spawn_host_stream(me.clone(), ws_base.clone(), sid);
+                                    });
+                                    if let Some(du) = direct_url {
+                                        resp_obj["direct_url"] = Value::String(du);
+                                    }
+                                    let _ = out_tx.send(resp_obj.to_string());
+                                    // Wait briefly to see if the client connects over Direct P2P (1-hop);
+                                    // if not, seamlessly fall back to Relay stream.
+                                    let relay_cancel = Arc::new(AtomicBool::new(false));
+                                    me.direct_sessions
+                                        .lock()
+                                        .unwrap()
+                                        .insert(sid.clone(), relay_cancel.clone());
+                                    let me_fb = me.clone();
+                                    let wb_fb = ws_base.clone();
+                                    let sid_fb = sid.clone();
+                                    tokio::spawn(async move {
+                                        tokio::time::sleep(Duration::from_millis(1600)).await;
+                                        if !relay_cancel.load(Ordering::Relaxed) {
+                                            me_fb.direct_sessions.lock().unwrap().remove(&sid_fb);
+                                            spawn_host_stream(me_fb, wb_fb, sid_fb, relay_cancel);
+                                        }
+                                    });
                                 }
                                 "connect_response" => {
                                     if let Some(req_id) = data.get("request_id").and_then(|v| v.as_str()) {
@@ -261,7 +553,7 @@ impl AppRuntime {
                 .to_string();
                 let _ = tx.send(resp);
                 let ws_base = to_ws_base(&self.relay_url.lock().unwrap());
-                spawn_host_stream(self.clone(), ws_base, sid.clone());
+                spawn_host_stream(self.clone(), ws_base, sid.clone(), Arc::new(AtomicBool::new(false)));
                 return Some(sid);
             } else {
                 let resp = json!({
@@ -322,7 +614,12 @@ impl AppRuntime {
     }
 }
 
-fn spawn_host_stream(runtime: AppRuntime, ws_base: String, session_id: String) {
+fn spawn_host_stream(
+    runtime: AppRuntime,
+    ws_base: String,
+    session_id: String,
+    stop_flag: Arc<AtomicBool>,
+) {
     tokio::spawn(async move {
         let url = format!("{ws_base}/ws/relay-stream/{session_id}?role=host");
         let Some(req) = make_ws_request(&url) else {
@@ -335,7 +632,6 @@ fn spawn_host_stream(runtime: AppRuntime, ws_base: String, session_id: String) {
         runtime.active_streams.fetch_add(1, Ordering::Relaxed);
         let (mut ws_tx, mut ws_rx) = ws_stream.split();
         let (pong_tx, mut pong_rx) = mpsc::unbounded_channel::<String>();
-        let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_rx = stop_flag.clone();
         let rt_rx = runtime.clone();
 
@@ -362,111 +658,16 @@ fn spawn_host_stream(runtime: AppRuntime, ws_base: String, session_id: String) {
             stop_rx.store(true, Ordering::Relaxed);
         });
 
-        // Dedicated capture thread decoupled from WebSocket network I/O.
-        // Uses a frame_in_flight flag so we never waste CPU encoding frames the socket hasn't sent yet.
         let latest_frame: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
         let frame_notify = Arc::new(tokio::sync::Notify::new());
         let frame_in_flight = Arc::new(AtomicBool::new(false));
-        let cap_stop = stop_flag.clone();
-        let cap_frame = latest_frame.clone();
-        let cap_notify = frame_notify.clone();
-        let cap_in_flight = frame_in_flight.clone();
-        let cap_rt = runtime.clone();
-
-        std::thread::Builder::new()
-            .name("vvc-capture".to_string())
-            .spawn(move || {
-                let mut capturer = ScreenCapturer::new();
-                let mut h264: Option<H264Encoder> = None;
-                let mut h264_failed_count = 0u32;
-                let mut last_motion = Instant::now();
-                let mut last_h264_keep = Instant::now() - Duration::from_secs(10);
-                let mut first_frame = true;
-                let mut needs_sharp_refresh = false;
-
-                while !cap_stop.load(Ordering::Relaxed) {
-                    if cap_in_flight.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(2));
-                        continue;
-                    }
-                    let t0 = Instant::now();
-                    let fps = cap_rt.target_fps.load(Ordering::Relaxed).clamp(20, 60);
-                    let interval = Duration::from_secs_f64(1.0 / fps as f64);
-
-                    // Try Windows Media Foundation H.264 stream first (if enabled and healthy)
-                    if h264_failed_count < 3 {
-                        if let Some((bgra, sw, sh, is_new)) = capturer.capture_raw_bgra() {
-                            let need_reinit = h264
-                                .as_ref()
-                                .map(|enc| enc.dims() != (sw & !1, sh & !1))
-                                .unwrap_or(true);
-                            if need_reinit {
-                                h264 = H264Encoder::try_new(sw, sh, fps);
-                                if h264.is_none() {
-                                    h264_failed_count = 3;
-                                }
-                            }
-                            if let Some(ref mut enc) = h264 {
-                                let keepalive = last_h264_keep.elapsed() >= Duration::from_millis(1200);
-                                if is_new || first_frame || keepalive {
-                                    if let Some(pkt) = enc.encode_packet(bgra, sw, sh) {
-                                        first_frame = false;
-                                        last_h264_keep = Instant::now();
-                                        cap_in_flight.store(true, Ordering::Relaxed);
-                                        *cap_frame.lock().unwrap() = Some(pkt);
-                                        cap_notify.notify_one();
-                                        let elapsed = t0.elapsed();
-                                        if elapsed < interval {
-                                            std::thread::sleep(interval - elapsed);
-                                        }
-                                        continue;
-                                    } else {
-                                        h264_failed_count += 1;
-                                    }
-                                } else {
-                                    let elapsed = t0.elapsed();
-                                    if elapsed < interval {
-                                        std::thread::sleep(interval - elapsed);
-                                    }
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-
-                    // Seamless fallback: DXGI + 128x128 Dirty-Rect Tile Diffing ([0x02]) + Q80/Q92 sharpening
-                    let do_sharp_refresh =
-                        needs_sharp_refresh && last_motion.elapsed().as_millis() >= 350;
-                    let force_full = first_frame || do_sharp_refresh;
-                    let quality = if do_sharp_refresh { 92 } else { 80 };
-
-                    if let Some(frame) = capturer.capture_delta(quality, force_full) {
-                        let pkt = match frame {
-                            EncodedFrame::Full { packet, .. } => {
-                                if do_sharp_refresh {
-                                    needs_sharp_refresh = false;
-                                }
-                                packet
-                            }
-                            EncodedFrame::Delta { packet, .. } => {
-                                last_motion = Instant::now();
-                                needs_sharp_refresh = true;
-                                packet
-                            }
-                        };
-                        first_frame = false;
-                        cap_in_flight.store(true, Ordering::Relaxed);
-                        *cap_frame.lock().unwrap() = Some(pkt);
-                        cap_notify.notify_one();
-                    }
-
-                    let elapsed = t0.elapsed();
-                    if elapsed < interval {
-                        std::thread::sleep(interval - elapsed);
-                    }
-                }
-            })
-            .ok();
+        spawn_capture_thread(
+            runtime.clone(),
+            stop_flag.clone(),
+            latest_frame.clone(),
+            frame_notify.clone(),
+            frame_in_flight.clone(),
+        );
 
         while !stop_flag.load(Ordering::Relaxed) {
             tokio::select! {

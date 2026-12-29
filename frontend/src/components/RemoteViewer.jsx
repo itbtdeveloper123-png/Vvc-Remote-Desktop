@@ -61,6 +61,7 @@ export function RemoteViewer({
       sessionId: session.sessionId || session.id,
       isRelay: !!session.isRelay || session.targetBaseUrl === 'relay',
       relayUrl: session.relayUrl || localStorage.getItem('vvc_relay_url') || '',
+      directUrl: session.directUrl || '',
       onTelemetry: (stats) => {
         setTelemetry((prev) => ({ ...prev, ...stats }));
         if (stats.protocol && stats.protocol.includes('WebSocket')) {

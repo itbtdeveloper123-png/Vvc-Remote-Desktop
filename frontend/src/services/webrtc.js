@@ -9,6 +9,7 @@ export class RemoteStreamSession {
     sessionId,
     isRelay = false,
     relayUrl = '',
+    directUrl = '',
     nativeWidth = 1920,
     nativeHeight = 1080,
     onTelemetry,
@@ -20,6 +21,7 @@ export class RemoteStreamSession {
     this.sessionId = sessionId;
     this.isRelay = isRelay || targetBaseUrl === 'relay';
     this.relayUrl = (relayUrl || '').replace(/\/$/, '');
+    this.directUrl = (directUrl || '').trim();
     this.nativeWidth = nativeWidth;
     this.nativeHeight = nativeHeight;
 
@@ -223,13 +225,85 @@ export class RemoteStreamSession {
     }
   }
 
-  _fallbackToWebSocket() {
+  _fallbackToWebSocket(skipDirect = false) {
     if (this.ws) return;
+
+    // 1-hop Direct P2P WebSocket (Tailscale/LAN) bypasses the Relay Server for lowest latency
+    if (!skipDirect && this.directUrl && this.directUrl.startsWith('ws')) {
+      this.protocol = 'Direct P2P (1-Hop)';
+      console.log(`[Stream] Attempting Direct P2P WebSocket: ${this.directUrl}`);
+      let settled = false;
+      try {
+        const dws = new WebSocket(this.directUrl);
+        dws.binaryType = 'arraybuffer';
+        this.ws = dws;
+
+        const directTimer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            console.warn('[Stream] Direct P2P timed out, falling back to Relay...');
+            try { dws.close(); } catch (_) {}
+            this.ws = null;
+            this._fallbackToWebSocket(true);
+          }
+        }, 1200);
+
+        dws.onopen = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(directTimer);
+          if (this._connectTimeout) {
+            clearTimeout(this._connectTimeout);
+            this._connectTimeout = null;
+          }
+          this.isConnected = true;
+          this.onStatusChange('connected');
+          this._startTelemetry();
+        };
+
+        dws.onmessage = (e) => this._handleWsMessage(e);
+
+        dws.onclose = () => {
+          clearTimeout(directTimer);
+          if (!settled) {
+            settled = true;
+            this.ws = null;
+            this._fallbackToWebSocket(true);
+            return;
+          }
+          if (!this._userDisconnected && this.isConnected) {
+            this.ws = null;
+            setTimeout(() => {
+              if (!this._userDisconnected) {
+                this._fallbackToWebSocket(true);
+              }
+            }, 1500);
+          } else {
+            this.isConnected = false;
+            this.onStatusChange('disconnected');
+          }
+        };
+
+        dws.onerror = () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(directTimer);
+            try { dws.close(); } catch (_) {}
+            this.ws = null;
+            this._fallbackToWebSocket(true);
+          }
+        };
+        return;
+      } catch (_) {
+        this.ws = null;
+      }
+    }
+
     this.protocol = this.isRelay ? 'WebSocket (Cloud Relay Stream)' : 'WebSocket (Direct LAN)';
 
     let wsUrl;
     if (this.isRelay) {
-      let rUrl = this.relayUrl || 'https://vvc.alwaysdata.net';
+      let rUrl = this.relayUrl || 'http://100.83.24.34:8800';
       if (rUrl.startsWith('https://')) {
         rUrl = 'wss://' + rUrl.slice(8);
       } else if (rUrl.startsWith('http://')) {
@@ -256,7 +330,33 @@ export class RemoteStreamSession {
         this._startTelemetry();
       };
 
-      this.ws.onmessage = (e) => {
+      this.ws.onmessage = (e) => this._handleWsMessage(e);
+
+      this.ws.onclose = () => {
+        if (!this._userDisconnected && this.isConnected) {
+          console.warn('[Stream] WebSocket disconnected. Auto-reconnecting in 1.5s...');
+          this.ws = null;
+          setTimeout(() => {
+            if (!this._userDisconnected) {
+              this._fallbackToWebSocket(true);
+            }
+          }, 1500);
+        } else {
+          this.isConnected = false;
+          this.onStatusChange('disconnected');
+        }
+      };
+
+      this.ws.onerror = (err) => {
+        console.warn('[Stream] WebSocket error:', err);
+      };
+    } catch (wsErr) {
+      console.error('[Stream] Could not open WebSocket fallback:', wsErr);
+      this.onStatusChange('disconnected');
+    }
+  }
+
+  _handleWsMessage(e) {
         if (typeof e.data === 'string') {
           try {
             const msg = JSON.parse(e.data);
@@ -427,30 +527,6 @@ export class RemoteStreamSession {
             }
           }
         }
-      };
-
-      this.ws.onclose = () => {
-        if (!this._userDisconnected && this.isConnected) {
-          console.warn('[Stream] WebSocket disconnected. Auto-reconnecting in 1.5s...');
-          this.ws = null;
-          setTimeout(() => {
-            if (!this._userDisconnected) {
-              this._fallbackToWebSocket();
-            }
-          }, 1500);
-        } else {
-          this.isConnected = false;
-          this.onStatusChange('disconnected');
-        }
-      };
-
-      this.ws.onerror = (err) => {
-        console.warn('[Stream] WebSocket error:', err);
-      };
-    } catch (wsErr) {
-      console.error('[Stream] Could not open WebSocket fallback:', wsErr);
-      this.onStatusChange('disconnected');
-    }
   }
 
   sendInput(eventObj) {
