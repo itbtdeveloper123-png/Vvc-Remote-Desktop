@@ -195,15 +195,20 @@ impl ScreenCapturer {
         };
 
         let rgb_len = out_w * out_h * 3;
-        self.rgb.clear();
-        self.rgb.reserve(rgb_len);
+        if self.rgb.len() != rgb_len {
+            self.rgb.resize(rgb_len, 0);
+        }
 
         if out_w == sw && out_h == sh {
-            // Fast BGRA -> RGB strip (zero scaling overhead at native res like 1366x768 / 1920x1080)
-            for px in self.bgra.chunks_exact(4) {
-                self.rgb.push(px[2]);
-                self.rgb.push(px[1]);
-                self.rgb.push(px[0]);
+            // Fast bounds-check-free BGRA -> RGB conversion (zero scaling overhead at native res)
+            for (src, dst) in self
+                .bgra
+                .chunks_exact(4)
+                .zip(self.rgb.chunks_exact_mut(3))
+            {
+                dst[0] = src[2];
+                dst[1] = src[1];
+                dst[2] = src[0];
             }
         } else {
             // Smooth bilinear downscale (only when display > max_width)
@@ -220,6 +225,7 @@ impl ScreenCapturer {
                 let inv_fy = 1.0 - fy;
                 let row0 = y0 * sw * 4;
                 let row1 = y1 * sw * 4;
+                let out_row = &mut self.rgb[y * out_w * 3..(y + 1) * out_w * 3];
 
                 for x in 0..out_w {
                     let sx = (x as f32 + 0.5) * x_ratio - 0.5;
@@ -251,9 +257,10 @@ impl ScreenCapturer {
                         + self.bgra[i01] as f32 * w01
                         + self.bgra[i11] as f32 * w11;
 
-                    self.rgb.push(r as u8);
-                    self.rgb.push(g as u8);
-                    self.rgb.push(b as u8);
+                    let o = x * 3;
+                    out_row[o] = r as u8;
+                    out_row[o + 1] = g as u8;
+                    out_row[o + 2] = b as u8;
                 }
             }
         }
@@ -263,7 +270,7 @@ impl ScreenCapturer {
         self.out_buf.push(0x01);
         let mut cursor = Cursor::new(&mut self.out_buf);
         cursor.set_position(1);
-        let mut encoder = JpegEncoder::new_with_quality(&mut cursor, quality.clamp(50, 90));
+        let mut encoder = JpegEncoder::new_with_quality(&mut cursor, quality.clamp(50, 95));
         encoder
             .encode(
                 &self.rgb,
