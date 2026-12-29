@@ -2,7 +2,7 @@
 ; Builds a lightweight, silent-autostart Windows installer with custom logo icon.
 
 #define MyAppName "Vvc Remote"
-#define MyAppVersion "2.2.4"
+#define MyAppVersion "2.2.5"
 #define MyAppPublisher "IT VVC"
 #define MyAppURL "https://github.com/itbtdeveloper123-png/Vvc-Remote-Desktop"
 #define MyAppExeName "VvcRemote_Rust.exe"

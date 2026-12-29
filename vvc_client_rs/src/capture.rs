@@ -3,19 +3,20 @@ use image::ExtendedColorType;
 use std::io::Cursor;
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
+    HGDIOBJ, SRCCOPY,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
 /// Fast FNV-1a sampled hash across the BGRA buffer to detect if the screen actually changed.
+#[inline]
 fn sample_frame_hash(bgra: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     let total_px = bgra.len() / 4;
     if total_px == 0 {
         return hash;
     }
-    // Sample ~4096 evenly spaced pixels for ultra-fast change detection (<0.1ms)
-    let step = (total_px / 4096).max(1) * 4;
+    let step = (total_px / 2048).max(1) * 4;
     let mut i = 0usize;
     while i + 3 < bgra.len() {
         let px = u32::from_ne_bytes([bgra[i], bgra[i + 1], bgra[i + 2], 0]);
@@ -26,96 +27,166 @@ fn sample_frame_hash(bgra: &[u8]) -> u64 {
     hash
 }
 
-/// Captures the primary screen with Win32 GDI.
-/// - Returns `Ok(None)` if the frame hash matches `prev_hash` (screen unchanged — saves 100% bandwidth!).
-/// - Uses smooth bilinear downscaling (crisp, readable text — no jagged nearest-neighbor artifacts).
-pub fn capture_screen_jpeg_if_changed(
-    max_width: u32,
-    quality: u8,
-    prev_hash: u64,
-    force: bool,
-) -> Option<(Vec<u8>, u64)> {
-    unsafe {
-        let src_w = GetSystemMetrics(SM_CXSCREEN);
-        let src_h = GetSystemMetrics(SM_CYSCREEN);
-        if src_w <= 0 || src_h <= 0 {
-            return None;
+/// High-performance Win32 GDI capturer that reuses DC, bitmap, and pixel buffers across frames.
+/// Eliminates per-frame GDI handle creation and multi-megabyte heap allocations.
+pub struct ScreenCapturer {
+    hdc_screen: HDC,
+    hdc_mem: HDC,
+    hbm: HBITMAP,
+    old_obj: HGDIOBJ,
+    width: i32,
+    height: i32,
+    bgra: Vec<u8>,
+    rgb: Vec<u8>,
+    out_buf: Vec<u8>,
+}
+
+unsafe impl Send for ScreenCapturer {}
+
+impl ScreenCapturer {
+    pub fn new() -> Self {
+        Self {
+            hdc_screen: std::ptr::null_mut(),
+            hdc_mem: std::ptr::null_mut(),
+            hbm: std::ptr::null_mut(),
+            old_obj: std::ptr::null_mut(),
+            width: 0,
+            height: 0,
+            bgra: Vec::new(),
+            rgb: Vec::new(),
+            out_buf: Vec::with_capacity(128 * 1024),
+        }
+    }
+
+    fn release_gdi(&mut self) {
+        unsafe {
+            if !self.hdc_mem.is_null() && !self.old_obj.is_null() {
+                SelectObject(self.hdc_mem, self.old_obj);
+                self.old_obj = std::ptr::null_mut();
+            }
+            if !self.hbm.is_null() {
+                DeleteObject(self.hbm);
+                self.hbm = std::ptr::null_mut();
+            }
+            if !self.hdc_mem.is_null() {
+                DeleteDC(self.hdc_mem);
+                self.hdc_mem = std::ptr::null_mut();
+            }
+            if !self.hdc_screen.is_null() {
+                ReleaseDC(std::ptr::null_mut(), self.hdc_screen);
+                self.hdc_screen = std::ptr::null_mut();
+            }
+        }
+    }
+
+    fn ensure_resources(&mut self, w: i32, h: i32) -> bool {
+        if !self.hdc_mem.is_null() && self.width == w && self.height == h {
+            return true;
+        }
+        self.release_gdi();
+        unsafe {
+            let hdc_screen = GetDC(std::ptr::null_mut());
+            if hdc_screen.is_null() {
+                return false;
+            }
+            let hdc_mem = CreateCompatibleDC(hdc_screen);
+            if hdc_mem.is_null() {
+                ReleaseDC(std::ptr::null_mut(), hdc_screen);
+                return false;
+            }
+            let hbm = CreateCompatibleBitmap(hdc_screen, w, h);
+            if hbm.is_null() {
+                DeleteDC(hdc_mem);
+                ReleaseDC(std::ptr::null_mut(), hdc_screen);
+                return false;
+            }
+            let old_obj = SelectObject(hdc_mem, hbm);
+            self.hdc_screen = hdc_screen;
+            self.hdc_mem = hdc_mem;
+            self.hbm = hbm;
+            self.old_obj = old_obj;
+            self.width = w;
+            self.height = h;
+            let needed = (w as usize) * (h as usize) * 4;
+            if self.bgra.len() != needed {
+                self.bgra.resize(needed, 0);
+            }
+            true
+        }
+    }
+
+    /// Captures the primary screen, skipping unchanged frames via sampled hash.
+    pub fn capture_if_changed(
+        &mut self,
+        max_width: u32,
+        quality: u8,
+        prev_hash: u64,
+        force: bool,
+    ) -> Option<(Vec<u8>, u64)> {
+        unsafe {
+            let src_w = GetSystemMetrics(SM_CXSCREEN);
+            let src_h = GetSystemMetrics(SM_CYSCREEN);
+            if src_w <= 0 || src_h <= 0 || !self.ensure_resources(src_w, src_h) {
+                return None;
+            }
+
+            let ok = BitBlt(
+                self.hdc_mem,
+                0,
+                0,
+                src_w,
+                src_h,
+                self.hdc_screen,
+                0,
+                0,
+                SRCCOPY,
+            );
+            if ok == 0 {
+                // Display mode may have changed; reset GDI handles next call
+                self.release_gdi();
+                return None;
+            }
+
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: src_w,
+                    biHeight: -src_h, // top-down DIB
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [std::mem::zeroed(); 1],
+            };
+
+            let lines = GetDIBits(
+                self.hdc_mem,
+                self.hbm,
+                0,
+                src_h as u32,
+                self.bgra.as_mut_ptr() as *mut _,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            if lines == 0 {
+                return None;
+            }
         }
 
-        let hdc_screen = GetDC(std::ptr::null_mut());
-        if hdc_screen.is_null() {
-            return None;
-        }
-
-        let hdc_mem = CreateCompatibleDC(hdc_screen);
-        if hdc_mem.is_null() {
-            ReleaseDC(std::ptr::null_mut(), hdc_screen);
-            return None;
-        }
-
-        let hbm = CreateCompatibleBitmap(hdc_screen, src_w, src_h);
-        if hbm.is_null() {
-            DeleteDC(hdc_mem);
-            ReleaseDC(std::ptr::null_mut(), hdc_screen);
-            return None;
-        }
-
-        let old_obj = SelectObject(hdc_mem, hbm);
-        let ok = BitBlt(hdc_mem, 0, 0, src_w, src_h, hdc_screen, 0, 0, SRCCOPY);
-        if ok == 0 {
-            SelectObject(hdc_mem, old_obj);
-            DeleteObject(hbm);
-            DeleteDC(hdc_mem);
-            ReleaseDC(std::ptr::null_mut(), hdc_screen);
-            return None;
-        }
-
-        let mut bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: src_w,
-                biHeight: -src_h, // top-down DIB
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                biSizeImage: 0,
-                biXPelsPerMeter: 0,
-                biYPelsPerMeter: 0,
-                biClrUsed: 0,
-                biClrImportant: 0,
-            },
-            bmiColors: [std::mem::zeroed(); 1],
-        };
-
-        let mut bgra = vec![0u8; (src_w as usize) * (src_h as usize) * 4];
-        let lines = GetDIBits(
-            hdc_mem,
-            hbm,
-            0,
-            src_h as u32,
-            bgra.as_mut_ptr() as *mut _,
-            &mut bmi,
-            DIB_RGB_COLORS,
-        );
-
-        SelectObject(hdc_mem, old_obj);
-        DeleteObject(hbm);
-        DeleteDC(hdc_mem);
-        ReleaseDC(std::ptr::null_mut(), hdc_screen);
-
-        if lines == 0 {
-            return None;
-        }
-
-        let hash = sample_frame_hash(&bgra);
+        let hash = sample_frame_hash(&self.bgra);
         if !force && hash == prev_hash {
             return None;
         }
 
-        let sw = src_w as usize;
-        let sh = src_h as usize;
+        let sw = self.width as usize;
+        let sh = self.height as usize;
 
-        let (out_w, out_h) = if max_width > 0 && (src_w as u32) > max_width {
+        let (out_w, out_h) = if max_width > 0 && (self.width as u32) > max_width {
             let w = max_width as usize;
             let h = ((sh as u64 * w as u64) / sw as u64).max(1) as usize;
             (w, h)
@@ -123,15 +194,19 @@ pub fn capture_screen_jpeg_if_changed(
             (sw, sh)
         };
 
-        let mut rgb = Vec::with_capacity(out_w * out_h * 3);
+        let rgb_len = out_w * out_h * 3;
+        self.rgb.clear();
+        self.rgb.reserve(rgb_len);
+
         if out_w == sw && out_h == sh {
-            for px in bgra.chunks_exact(4) {
-                rgb.push(px[2]); // R
-                rgb.push(px[1]); // G
-                rgb.push(px[0]); // B
+            // Fast BGRA -> RGB strip (zero scaling overhead at native res like 1366x768 / 1920x1080)
+            for px in self.bgra.chunks_exact(4) {
+                self.rgb.push(px[2]);
+                self.rgb.push(px[1]);
+                self.rgb.push(px[0]);
             }
         } else {
-            // Smooth bilinear downscale (much sharper text & icons than nearest-neighbor)
+            // Smooth bilinear downscale (only when display > max_width)
             let x_ratio = (sw as f32) / (out_w as f32);
             let y_ratio = (sh as f32) / (out_h as f32);
             let max_x = sw - 1;
@@ -163,31 +238,47 @@ pub fn capture_screen_jpeg_if_changed(
                     let i01 = row1 + x0 * 4;
                     let i11 = row1 + x1 * 4;
 
-                    let r = bgra[i00 + 2] as f32 * w00
-                        + bgra[i10 + 2] as f32 * w10
-                        + bgra[i01 + 2] as f32 * w01
-                        + bgra[i11 + 2] as f32 * w11;
-                    let g = bgra[i00 + 1] as f32 * w00
-                        + bgra[i10 + 1] as f32 * w10
-                        + bgra[i01 + 1] as f32 * w01
-                        + bgra[i11 + 1] as f32 * w11;
-                    let b = bgra[i00] as f32 * w00
-                        + bgra[i10] as f32 * w10
-                        + bgra[i01] as f32 * w01
-                        + bgra[i11] as f32 * w11;
+                    let r = self.bgra[i00 + 2] as f32 * w00
+                        + self.bgra[i10 + 2] as f32 * w10
+                        + self.bgra[i01 + 2] as f32 * w01
+                        + self.bgra[i11 + 2] as f32 * w11;
+                    let g = self.bgra[i00 + 1] as f32 * w00
+                        + self.bgra[i10 + 1] as f32 * w10
+                        + self.bgra[i01 + 1] as f32 * w01
+                        + self.bgra[i11 + 1] as f32 * w11;
+                    let b = self.bgra[i00] as f32 * w00
+                        + self.bgra[i10] as f32 * w10
+                        + self.bgra[i01] as f32 * w01
+                        + self.bgra[i11] as f32 * w11;
 
-                    rgb.push(r as u8);
-                    rgb.push(g as u8);
-                    rgb.push(b as u8);
+                    self.rgb.push(r as u8);
+                    self.rgb.push(g as u8);
+                    self.rgb.push(b as u8);
                 }
             }
         }
 
-        let mut out = Cursor::new(Vec::with_capacity(96 * 1024));
-        let mut encoder = JpegEncoder::new_with_quality(&mut out, quality.clamp(35, 95));
+        // Write 1-byte frame header (0x01) + JPEG directly into reusable buffer
+        self.out_buf.clear();
+        self.out_buf.push(0x01);
+        let mut cursor = Cursor::new(&mut self.out_buf);
+        cursor.set_position(1);
+        let mut encoder = JpegEncoder::new_with_quality(&mut cursor, quality.clamp(50, 90));
         encoder
-            .encode(&rgb, out_w as u32, out_h as u32, ExtendedColorType::Rgb8)
+            .encode(
+                &self.rgb,
+                out_w as u32,
+                out_h as u32,
+                ExtendedColorType::Rgb8,
+            )
             .ok()?;
-        Some((out.into_inner(), hash))
+
+        Some((self.out_buf.clone(), hash))
+    }
+}
+
+impl Drop for ScreenCapturer {
+    fn drop(&mut self) {
+        self.release_gdi();
     }
 }

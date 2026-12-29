@@ -16,7 +16,7 @@ use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, Message},
 };
 
-use crate::capture::capture_screen_jpeg_if_changed;
+use crate::capture::ScreenCapturer;
 use crate::input::handle_input_message;
 use crate::store::{generate_pin, PersistedData};
 
@@ -361,60 +361,69 @@ fn spawn_host_stream(runtime: AppRuntime, ws_base: String, session_id: String) {
             stop_rx.store(true, Ordering::Relaxed);
         });
 
-        let mut prev_hash: u64 = 0;
-        let mut last_sent = Instant::now() - Duration::from_secs(10);
-        let mut first_frame = true;
+        // Dedicated capture thread decoupled from WebSocket network I/O.
+        // Always keeps only the single freshest frame so there is zero bufferbloat and maximum FPS.
+        let latest_frame: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+        let frame_notify = Arc::new(tokio::sync::Notify::new());
+        let cap_stop = stop_flag.clone();
+        let cap_frame = latest_frame.clone();
+        let cap_notify = frame_notify.clone();
+        let cap_rt = runtime.clone();
+
+        std::thread::Builder::new()
+            .name("vvc-capture".to_string())
+            .spawn(move || {
+                let mut capturer = ScreenCapturer::new();
+                let mut prev_hash: u64 = 0;
+                let mut last_sent = Instant::now() - Duration::from_secs(10);
+                let mut first_frame = true;
+
+                while !cap_stop.load(Ordering::Relaxed) {
+                    let t0 = Instant::now();
+                    let fps = cap_rt.target_fps.load(Ordering::Relaxed).clamp(10, 30);
+                    // Q72 balances crisp text/icons with ~40% smaller payload for much smoother FPS
+                    let quality = cap_rt.jpeg_quality.load(Ordering::Relaxed).clamp(65, 85);
+                    let interval = Duration::from_secs_f64(1.0 / fps as f64);
+                    let force = first_frame || last_sent.elapsed() >= Duration::from_millis(2000);
+
+                    if let Some((pkt, new_hash)) =
+                        capturer.capture_if_changed(1920, quality, prev_hash, force)
+                    {
+                        prev_hash = new_hash;
+                        first_frame = false;
+                        last_sent = Instant::now();
+                        *cap_frame.lock().unwrap() = Some(pkt);
+                        cap_notify.notify_one();
+                    }
+
+                    let elapsed = t0.elapsed();
+                    if elapsed < interval {
+                        std::thread::sleep(interval - elapsed);
+                    }
+                }
+            })
+            .ok();
 
         while !stop_flag.load(Ordering::Relaxed) {
-            while let Ok(pong_str) = pong_rx.try_recv() {
-                if ws_tx.send(Message::Text(pong_str.into())).await.is_err() {
-                    stop_flag.store(true, Ordering::Relaxed);
-                    break;
+            tokio::select! {
+                maybe_pong = pong_rx.recv() => {
+                    if let Some(pong_str) = maybe_pong {
+                        if ws_tx.send(Message::Text(pong_str.into())).await.is_err() {
+                            stop_flag.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                    }
                 }
-            }
-            if stop_flag.load(Ordering::Relaxed) {
-                break;
-            }
-            let t0 = Instant::now();
-            let fps = runtime.target_fps.load(Ordering::Relaxed).clamp(1, 30);
-            let quality = runtime.jpeg_quality.load(Ordering::Relaxed).clamp(70, 92);
-            let interval = Duration::from_secs_f64(1.0 / fps as f64);
-            let force = first_frame || last_sent.elapsed() >= Duration::from_millis(2500);
-
-            let res = tokio::task::spawn_blocking(move || {
-                capture_screen_jpeg_if_changed(1920, quality, prev_hash, force)
-            })
-            .await
-            .ok()
-            .flatten();
-
-            if let Some((bytes, new_hash)) = res {
-                prev_hash = new_hash;
-                first_frame = false;
-                let mut pkt = Vec::with_capacity(1 + bytes.len());
-                pkt.push(0x01);
-                pkt.extend_from_slice(&bytes);
-
-                let t_send = Instant::now();
-                if ws_tx.send(Message::Binary(pkt.into())).await.is_err() {
-                    break;
+                _ = frame_notify.notified() => {
+                    let pkt_opt = latest_frame.lock().unwrap().take();
+                    if let Some(pkt) = pkt_opt {
+                        if ws_tx.send(Message::Binary(pkt.into())).await.is_err() {
+                            stop_flag.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                    }
                 }
-                last_sent = Instant::now();
-                let send_took = t_send.elapsed();
-                // Adaptive backpressure: if the tunnel took longer than expected to accept the frame,
-                // wait proportionally so ngrok/TCP queues never bloat to seconds of latency.
-                if send_took > interval {
-                    let backoff = send_took.min(Duration::from_millis(200));
-                    tokio::time::sleep(backoff).await;
-                    continue;
-                }
-            }
-
-            let elapsed = t0.elapsed();
-            if elapsed < interval {
-                tokio::time::sleep(interval - elapsed).await;
-            } else {
-                tokio::time::sleep(Duration::from_millis(8)).await;
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
             }
         }
 
