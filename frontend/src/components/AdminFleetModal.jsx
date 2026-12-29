@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { X, RefreshCw, Monitor, Trash2, Edit3, Shield } from 'lucide-react';
+import { X, RefreshCw, Monitor, Trash2, Edit3, Shield, Search } from 'lucide-react';
 
 function fmtId(id) {
   const d = String(id || '').replace(/\D/g, '');
@@ -65,48 +65,113 @@ export function AdminFleetModal({ isOpen, onClose, onConnect, onToast }) {
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-overlay" style={{ display: 'flex' }} onClick={onClose}>
       <div
-        className="modal-container"
-        style={{ maxWidth: '820px', width: '92vw', maxHeight: '85vh', display: 'flex', flexDirection: 'column' }}
+        className="modal-card large"
+        style={{ display: 'flex', flexDirection: 'column', maxHeight: '85vh', overflow: 'hidden' }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <div className="card-title-icon">
-              <Shield size={18} />
+        {/* Header */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingBottom: '14px',
+            borderBottom: '1px solid var(--border-subtle)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div
+              style={{
+                width: '38px',
+                height: '38px',
+                borderRadius: '10px',
+                background: 'rgba(239, 68, 68, 0.15)',
+                color: 'var(--crimson)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <Shield size={20} />
             </div>
             <div>
-              <h3 style={{ margin: 0, fontSize: '17px' }}>Admin Fleet Control (គ្រប់គ្រងកុំព្យូទ័រទាំងអស់)</h3>
-              <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-                Online: <strong style={{ color: '#10b981' }}>{onlineCount}</strong> / Total: {devices.length}
+              <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#fff', margin: 0 }}>
+                Admin Fleet Control (គ្រប់គ្រងកុំព្យូទ័រទាំងអស់)
+              </h3>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                Online: <strong style={{ color: 'var(--emerald)' }}>{onlineCount}</strong> / Total: {devices.length}
               </div>
             </div>
           </div>
+
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <button type="button" className="btn-action" onClick={loadDevices} title="Refresh">
-              <RefreshCw size={14} style={{ animation: loading ? 'spin 0.8s linear infinite' : 'none' }} />
+            <button
+              type="button"
+              className="btn-action"
+              onClick={loadDevices}
+              title="Refresh"
+              style={{ padding: '7px 10px' }}
+            >
+              <RefreshCw size={15} style={{ animation: loading ? 'spin 0.8s linear infinite' : 'none' }} />
             </button>
-            <button type="button" className="btn-action" onClick={onClose}>
-              <X size={16} />
+            <button
+              type="button"
+              onClick={onClose}
+              style={{
+                background: 'none',
+                border: 'none',
+                color: 'var(--text-dim)',
+                cursor: 'pointer',
+                padding: '4px',
+                display: 'flex',
+                alignItems: 'center',
+              }}
+              title="Close"
+            >
+              <X size={20} />
             </button>
           </div>
         </div>
 
-        <div style={{ padding: '14px 20px 0' }}>
+        {/* Search Toolbar */}
+        <div style={{ padding: '14px 0', position: 'relative' }}>
+          <Search
+            size={15}
+            style={{
+              position: 'absolute',
+              left: '14px',
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--text-dim)',
+              pointerEvents: 'none',
+            }}
+          />
           <input
             type="text"
             className="input-field"
             placeholder="Search staff name, hostname, or Peer ID..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ width: '100%', userSelect: 'text' }}
+            style={{ width: '100%', paddingLeft: '38px', userSelect: 'text' }}
           />
         </div>
 
-        <div style={{ padding: '16px 20px', overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '12px' }}>
+        {/* Device Grid */}
+        <div
+          style={{
+            flex: 1,
+            overflowY: 'auto',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(245px, 1fr))',
+            gap: '12px',
+            paddingRight: '4px',
+          }}
+        >
           {filtered.length === 0 ? (
-            <div style={{ gridColumn: '1 / -1', textAlign: 'center', color: '#64748b', padding: '32px' }}>
+            <div style={{ gridColumn: '1 / -1', textAlign: 'center', color: 'var(--text-dim)', padding: '40px 20px' }}>
               No staff computers registered yet.
             </div>
           ) : (
@@ -116,10 +181,10 @@ export function AdminFleetModal({ isOpen, onClose, onConnect, onToast }) {
                 <div
                   key={d.peer_id}
                   style={{
-                    background: '#0c101a',
-                    border: `1px solid ${d.online ? 'rgba(16,185,129,0.4)' : 'rgba(255,255,255,0.08)'}`,
+                    background: 'rgba(12, 16, 26, 0.85)',
+                    border: `1px solid ${d.online ? 'rgba(16,185,129,0.4)' : 'var(--border-subtle)'}`,
                     borderRadius: '12px',
-                    padding: '14px',
+                    padding: '15px',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: '10px',
@@ -127,21 +192,31 @@ export function AdminFleetModal({ isOpen, onClose, onConnect, onToast }) {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 700, fontSize: '14px', color: '#f8fafc', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <div
+                        style={{
+                          fontWeight: 700,
+                          fontSize: '0.92rem',
+                          color: '#f8fafc',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={title}
+                      >
                         {title}
                       </div>
-                      <div style={{ fontSize: '11px', color: '#64748b' }}>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)', marginTop: '2px' }}>
                         {d.ip || 'Unknown IP'}
                       </div>
                     </div>
                     <span
                       style={{
-                        fontSize: '10.5px',
+                        fontSize: '0.68rem',
                         fontWeight: 700,
-                        padding: '2px 8px',
+                        padding: '3px 8px',
                         borderRadius: '99px',
                         background: d.online ? 'rgba(16,185,129,0.15)' : 'rgba(100,116,139,0.18)',
-                        color: d.online ? '#10b981' : '#94a3b8',
+                        color: d.online ? 'var(--emerald)' : 'var(--text-muted)',
                         whiteSpace: 'nowrap',
                       }}
                     >
@@ -149,7 +224,18 @@ export function AdminFleetModal({ isOpen, onClose, onConnect, onToast }) {
                     </span>
                   </div>
 
-                  <div style={{ fontFamily: 'monospace', fontSize: '15px', fontWeight: 700, color: '#06b6d4' }}>
+                  <div
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: '0.95rem',
+                      fontWeight: 700,
+                      color: 'var(--cyan)',
+                      background: 'rgba(255,255,255,0.03)',
+                      border: '1px solid var(--border-subtle)',
+                      borderRadius: '8px',
+                      padding: '8px 10px',
+                    }}
+                  >
                     {fmtId(d.peer_id)}
                   </div>
 
@@ -162,16 +248,21 @@ export function AdminFleetModal({ isOpen, onClose, onConnect, onToast }) {
                         onConnect(d.peer_id, '', 'Global Cloud Relay');
                         onClose();
                       }}
-                      style={{ flex: 1, padding: '7px 10px', fontSize: '12px', justifyContent: 'center' }}
+                      style={{
+                        flex: 1,
+                        padding: '8px 10px',
+                        fontSize: '0.8rem',
+                        justifyContent: 'center',
+                      }}
                     >
-                      <Monitor size={13} />
+                      <Monitor size={14} />
                       <span>Remote</span>
                     </button>
                     <button type="button" className="btn-action" onClick={() => handleRename(d)} title="Rename">
-                      <Edit3 size={13} />
+                      <Edit3 size={14} />
                     </button>
                     <button type="button" className="btn-action" onClick={() => handleDelete(d)} title="Remove">
-                      <Trash2 size={13} />
+                      <Trash2 size={14} />
                     </button>
                   </div>
                 </div>
