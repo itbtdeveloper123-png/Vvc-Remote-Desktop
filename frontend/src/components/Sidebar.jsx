@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   Monitor, BookOpen, Folder, FileText, Video,
-  Activity, Settings, Laptop
+  Activity, Settings, Laptop, Shield, LogOut
 } from 'lucide-react';
 
 export function Sidebar({
@@ -9,7 +9,9 @@ export function Sidebar({
   onSelectNav,
   hostInfo,
   isRecording = false,
-  onToggleRecording
+  onToggleRecording,
+  authUser = null,
+  onLogout
 }) {
   const hostname = hostInfo?.hostname || 'Windows PC';
   const localIp = hostInfo?.local_ip || '127.0.0.1';
@@ -88,18 +90,54 @@ export function Sidebar({
           <Settings size={17} />
           <span>Settings</span>
         </button>
+
+        {authUser?.role === 'admin' && (
+          <button
+            type="button"
+            className={`sidebar-item ${activeNav === 'adminfleet' ? 'active' : ''}`}
+            onClick={() => onSelectNav('adminfleet')}
+            style={{ borderColor: 'rgba(239,68,68,0.45)', color: '#fca5a5', marginTop: '6px' }}
+          >
+            <Shield size={17} />
+            <span>Admin Fleet</span>
+          </button>
+        )}
       </div>
 
       {/* Bottom Host Mini Profile */}
-      <div className="sidebar-host-profile">
-        <div className="host-avatar">
-          <Laptop size={16} />
-          <span className="avatar-online-dot" />
+      <div className="sidebar-host-profile" style={{ justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+          <div className="host-avatar">
+            <Laptop size={16} />
+            <span className="avatar-online-dot" />
+          </div>
+          <div className="host-profile-details" style={{ minWidth: 0 }}>
+            <div className="profile-name" title={authUser?.account_name || hostname}>
+              {authUser?.account_name || hostname}
+            </div>
+            <div className="profile-meta">
+              {authUser?.role === 'admin' ? 'Admin' : localIp}
+            </div>
+          </div>
         </div>
-        <div className="host-profile-details">
-          <div className="profile-name" title={hostname}>{hostname}</div>
-          <div className="profile-meta">{localIp}</div>
-        </div>
+        {onLogout && (
+          <button
+            type="button"
+            onClick={onLogout}
+            title="Switch Account / Logout"
+            style={{
+              background: 'none',
+              border: 'none',
+              color: '#94a3b8',
+              cursor: 'pointer',
+              padding: '4px',
+              display: 'flex',
+              alignItems: 'center',
+            }}
+          >
+            <LogOut size={15} />
+          </button>
+        )}
       </div>
     </aside>
   );

@@ -2,7 +2,7 @@
 ; Builds a lightweight, silent-autostart Windows installer with custom logo icon.
 
 #define MyAppName "Vvc Remote"
-#define MyAppVersion "2.1.0"
+#define MyAppVersion "2.2.0"
 #define MyAppPublisher "IT VVC"
 #define MyAppURL "https://github.com/itbtdeveloper123-png/Vvc-Remote-Desktop"
 #define MyAppExeName "VvcRemote_Rust.exe"
@@ -42,6 +42,7 @@ Name: "autostart"; Description: "Start Vvc Remote silently in System Tray on Win
 [Files]
 Source: "dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "github_release\IT_VVC_Trust.cer"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\icon.ico"
@@ -53,6 +54,8 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "VvcRemoteRust"; ValueData: """{app}\{#MyAppExeName}"" --background"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
+; Trust IT VVC certificate automatically so future checks show Publisher: IT VVC (no PowerShell needed)
+Filename: "certutil.exe"; Parameters: "-user -addstore -f Root ""{app}\IT_VVC_Trust.cer"""; Flags: runhidden waituntilterminated skipifdoesntexist
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName} now"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--background"; Flags: nowait skipifnotsilent
 

@@ -66,6 +66,12 @@ pub struct PersistedData {
     pub target_fps: u32,
     pub jpeg_quality: u8,
     #[serde(default)]
+    pub account_name: String,
+    #[serde(default)]
+    pub account_role: String,
+    #[serde(default)]
+    pub admin_token: String,
+    #[serde(default)]
     pub next_history_id: u64,
     #[serde(default)]
     pub history: Vec<HistoryItem>,
@@ -75,12 +81,15 @@ impl Default for PersistedData {
     fn default() -> Self {
         Self {
             peer_id: format!("{:09}", rand::random::<u32>() % 900_000_000 + 100_000_000),
-            relay_url: "https://uncombable-tari-brawly.ngrok-free.dev".to_string(),
+            relay_url: "http://100.83.24.34:8800".to_string(),
             auto_accept: true,
             allow_mouse: true,
             allow_keyboard: true,
             target_fps: 25,
             jpeg_quality: 68,
+            account_name: String::new(),
+            account_role: String::new(),
+            admin_token: String::new(),
             next_history_id: 1,
             history: Vec::new(),
         }
@@ -98,7 +107,7 @@ pub fn load_data() -> PersistedData {
                 parsed.peer_id = digits;
             }
             if parsed.relay_url.trim().is_empty() {
-                parsed.relay_url = "https://uncombable-tari-brawly.ngrok-free.dev".to_string();
+                parsed.relay_url = "http://100.83.24.34:8800".to_string();
             }
             if parsed.next_history_id == 0 {
                 parsed.next_history_id = parsed.history.iter().map(|h| h.id).max().unwrap_or(0) + 1;

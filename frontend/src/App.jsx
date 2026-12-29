@@ -12,6 +12,8 @@ import { SettingsModal } from './components/SettingsModal.jsx';
 import { DiagnosticsModal } from './components/DiagnosticsModal.jsx';
 import { LogsModal } from './components/LogsModal.jsx';
 import { AddressBookModal } from './components/AddressBookModal.jsx';
+import { LoginOverlay } from './components/LoginOverlay.jsx';
+import { AdminFleetModal } from './components/AdminFleetModal.jsx';
 import { Toast } from './components/Toast.jsx';
 
 import {
@@ -74,6 +76,10 @@ export default function App() {
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [updating, setUpdating] = useState(false);
+
+  // --- Account / Admin Auth State ---
+  const [authLoaded, setAuthLoaded] = useState(false);
+  const [authUser, setAuthUser] = useState(null); // { account_name, role: 'user' | 'admin' }
 
   // --- Toasts State ---
   const [toasts, setToasts] = useState([]);
@@ -145,6 +151,17 @@ export default function App() {
     loadHistory();
     loadPeers();
 
+    // Load saved account / admin session
+    fetch('/api/auth/me')
+      .then((r) => r.json())
+      .then((d) => {
+        if (d && d.logged_in) {
+          setAuthUser({ account_name: d.account_name, role: d.role });
+        }
+      })
+      .catch(() => {})
+      .finally(() => setAuthLoaded(true));
+
     const incomingInterval = setInterval(async () => {
       try {
         const data = await pollIncomingRequests();
@@ -205,7 +222,18 @@ export default function App() {
       setActiveModal('diagnostics');
     } else if (nav === 'settings') {
       setActiveModal('settings');
+    } else if (nav === 'adminfleet') {
+      setActiveModal('adminfleet');
     }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch (_) {}
+    setAuthUser(null);
+    setActiveModal(null);
+    setActiveNav('remote');
   };
 
   const handleToggleRecording = () => {
@@ -555,6 +583,8 @@ export default function App() {
           hostInfo={hostInfo}
           isRecording={isRecording}
           onToggleRecording={handleToggleRecording}
+          authUser={authUser}
+          onLogout={handleLogout}
         />
 
         {/* Center Main View: Dashboard or Fullscreen Remote Viewer */}
@@ -775,6 +805,36 @@ export default function App() {
             </button>
           </div>
         </div>
+      )}
+
+      {/* Admin Fleet Management Modal */}
+      <AdminFleetModal
+        isOpen={activeModal === 'adminfleet'}
+        onClose={() => {
+          setActiveModal(null);
+          setActiveNav('remote');
+        }}
+        onConnect={handleConnect}
+        onToast={showToast}
+      />
+
+      {/* Login Form Overlay (User Name-Only / Admin superadmin) */}
+      {authLoaded && !authUser && (
+        <LoginOverlay
+          onLoggedIn={(u) => {
+            setAuthUser(u);
+            showToast(
+              u.role === 'admin'
+                ? `Welcome Admin (${u.account_name})!`
+                : `Welcome, ${u.account_name}!`,
+              'success'
+            );
+            if (u.role === 'admin') {
+              setActiveNav('adminfleet');
+              setActiveModal('adminfleet');
+            }
+          }}
+        />
       )}
 
       {/* Notification Toast Stack */}

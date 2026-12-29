@@ -140,8 +140,8 @@ struct AppState {
 
 impl AppState {
     fn new() -> Self {
-        let admin_user = std::env::var("ADMIN_USER").unwrap_or_else(|_| "admin".to_string());
-        let admin_pass = std::env::var("ADMIN_PASS").unwrap_or_else(|_| "admin123".to_string());
+        let admin_user = std::env::var("ADMIN_USER").unwrap_or_else(|_| "superadmin".to_string());
+        let admin_pass = std::env::var("ADMIN_PASS").unwrap_or_else(|_| "admin!@#".to_string());
         Self {
             next_conn_id: std::sync::atomic::AtomicU64::new(1),
             peers: RwLock::new(HashMap::new()),

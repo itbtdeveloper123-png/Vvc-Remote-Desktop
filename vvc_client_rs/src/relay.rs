@@ -119,10 +119,24 @@ impl AppRuntime {
             loop {
                 let relay_url = me.relay_url.lock().unwrap().clone();
                 let ws_base = to_ws_base(&relay_url);
-                let host_enc: String = me
-                    .hostname
+                let display_name = {
+                    let g = me.data.lock().unwrap();
+                    let n = g.account_name.trim();
+                    if !n.is_empty() {
+                        format!("{n} ({})", me.hostname)
+                    } else {
+                        me.hostname.clone()
+                    }
+                };
+                let host_enc: String = display_name
                     .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
                     .collect();
                 let signal_url = format!("{ws_base}/ws/signal/{}?hostname={host_enc}", me.peer_id);
 

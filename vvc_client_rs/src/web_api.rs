@@ -495,6 +495,247 @@ async fn api_update_install(body: Option<Json<Value>>) -> impl IntoResponse {
     Json(res)
 }
 
+async fn api_auth_me(State(rt): State<AppRuntime>) -> impl IntoResponse {
+    let g = rt.data.lock().unwrap();
+    let logged_in = !g.account_name.trim().is_empty() && !g.account_role.trim().is_empty();
+    Json(json!({
+        "success": true,
+        "logged_in": logged_in,
+        "account_name": g.account_name,
+        "role": g.account_role,
+        "relay_url": g.relay_url,
+        "peer_id": format_peer_id(&rt.peer_id),
+        "hostname": rt.hostname
+    }))
+}
+
+async fn api_auth_user(
+    State(rt): State<AppRuntime>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "success": false, "message": "Please enter your account name." })),
+        );
+    }
+    {
+        let mut g = rt.data.lock().unwrap();
+        g.account_name = name.clone();
+        g.account_role = "user".to_string();
+        g.admin_token.clear();
+        save_data(&g);
+    }
+    let _ = rt.reconnect_tx.send(());
+    (
+        StatusCode::OK,
+        Json(json!({
+            "success": true,
+            "account_name": name,
+            "role": "user"
+        })),
+    )
+}
+
+async fn api_auth_admin(
+    State(rt): State<AppRuntime>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let username = body
+        .get("username")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let password = body
+        .get("password")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let relay_url = rt
+        .relay_url
+        .lock()
+        .unwrap()
+        .trim_end_matches('/')
+        .to_string();
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "success": false, "message": format!("HTTP error: {e}") })),
+            );
+        }
+    };
+
+    let url = format!("{relay_url}/api/admin/login");
+    let resp = client
+        .post(&url)
+        .json(&json!({ "username": username, "password": password }))
+        .send()
+        .await;
+
+    match resp {
+        Ok(r) if r.status().is_success() => {
+            let data: Value = r.json().await.unwrap_or_else(|_| json!({}));
+            let token = data
+                .get("token")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if token.is_empty() {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "success": false, "message": "Invalid login response from server." })),
+                );
+            }
+            {
+                let mut g = rt.data.lock().unwrap();
+                g.account_name = username.clone();
+                g.account_role = "admin".to_string();
+                g.admin_token = token;
+                save_data(&g);
+            }
+            let _ = rt.reconnect_tx.send(());
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "success": true,
+                    "account_name": username,
+                    "role": "admin"
+                })),
+            )
+        }
+        Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "success": false, "message": "Invalid admin username or password." })),
+        ),
+        Ok(r) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "success": false, "message": format!("Relay server returned HTTP {}", r.status()) })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "success": false, "message": format!("Cannot reach Relay Server ({relay_url}): {e}") })),
+        ),
+    }
+}
+
+async fn api_auth_logout(State(rt): State<AppRuntime>) -> impl IntoResponse {
+    let mut g = rt.data.lock().unwrap();
+    g.account_name.clear();
+    g.account_role.clear();
+    g.admin_token.clear();
+    save_data(&g);
+    Json(json!({ "success": true }))
+}
+
+async fn api_admin_devices_proxy(State(rt): State<AppRuntime>) -> impl IntoResponse {
+    let (relay_url, token) = {
+        let g = rt.data.lock().unwrap();
+        (
+            g.relay_url.trim_end_matches('/').to_string(),
+            g.admin_token.clone(),
+        )
+    };
+    if token.is_empty() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "success": false, "message": "Admin login required." })),
+        );
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "success": false, "message": "HTTP error" })),
+        );
+    };
+    match client
+        .get(format!("{relay_url}/api/admin/devices"))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => {
+            let v: Value = r.json().await.unwrap_or_else(|_| json!({ "devices": [] }));
+            (StatusCode::OK, Json(v))
+        }
+        Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "success": false, "message": "Admin session expired. Please sign in again." })),
+        ),
+        _ => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "success": false, "message": "Failed to fetch devices from Relay Server." })),
+        ),
+    }
+}
+
+async fn api_admin_alias_proxy(
+    State(rt): State<AppRuntime>,
+    AxumPath(peer_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let (relay_url, token) = {
+        let g = rt.data.lock().unwrap();
+        (
+            g.relay_url.trim_end_matches('/').to_string(),
+            g.admin_token.clone(),
+        )
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    else {
+        return Json(json!({ "success": false }));
+    };
+    let _ = client
+        .post(format!("{relay_url}/api/admin/devices/{peer_id}/alias"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&body)
+        .send()
+        .await;
+    Json(json!({ "success": true }))
+}
+
+async fn api_admin_delete_proxy(
+    State(rt): State<AppRuntime>,
+    AxumPath(peer_id): AxumPath<String>,
+) -> impl IntoResponse {
+    let (relay_url, token) = {
+        let g = rt.data.lock().unwrap();
+        (
+            g.relay_url.trim_end_matches('/').to_string(),
+            g.admin_token.clone(),
+        )
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    else {
+        return Json(json!({ "success": false }));
+    };
+    let _ = client
+        .delete(format!("{relay_url}/api/admin/devices/{peer_id}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await;
+    Json(json!({ "success": true }))
+}
+
 pub fn build_router(rt: AppRuntime) -> Router {
     Router::new()
         .route("/api/info", get(api_info))
@@ -525,6 +766,13 @@ pub fn build_router(rt: AppRuntime) -> Router {
         .route("/api/files/list", get(api_files_list))
         .route("/api/update/check", get(api_update_check))
         .route("/api/update/install", post(api_update_install))
+        .route("/api/auth/me", get(api_auth_me))
+        .route("/api/auth/user", post(api_auth_user))
+        .route("/api/auth/admin", post(api_auth_admin))
+        .route("/api/auth/logout", post(api_auth_logout))
+        .route("/api/admin/devices", get(api_admin_devices_proxy))
+        .route("/api/admin/devices/{peer_id}/alias", post(api_admin_alias_proxy))
+        .route("/api/admin/devices/{peer_id}", delete(api_admin_delete_proxy))
         .fallback(serve_static)
         .layer(CorsLayer::permissive())
         .with_state(rt)
