@@ -362,12 +362,14 @@ fn spawn_host_stream(runtime: AppRuntime, ws_base: String, session_id: String) {
         });
 
         // Dedicated capture thread decoupled from WebSocket network I/O.
-        // Always keeps only the single freshest frame so there is zero bufferbloat and maximum FPS.
+        // Uses a frame_in_flight flag so we never waste CPU encoding frames the socket hasn't sent yet.
         let latest_frame: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
         let frame_notify = Arc::new(tokio::sync::Notify::new());
+        let frame_in_flight = Arc::new(AtomicBool::new(false));
         let cap_stop = stop_flag.clone();
         let cap_frame = latest_frame.clone();
         let cap_notify = frame_notify.clone();
+        let cap_in_flight = frame_in_flight.clone();
         let cap_rt = runtime.clone();
 
         std::thread::Builder::new()
@@ -379,10 +381,14 @@ fn spawn_host_stream(runtime: AppRuntime, ws_base: String, session_id: String) {
                 let mut first_frame = true;
 
                 while !cap_stop.load(Ordering::Relaxed) {
+                    if cap_in_flight.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(8));
+                        continue;
+                    }
                     let t0 = Instant::now();
                     let fps = cap_rt.target_fps.load(Ordering::Relaxed).clamp(10, 30);
-                    // Q72 balances crisp text/icons with ~40% smaller payload for much smoother FPS
-                    let quality = cap_rt.jpeg_quality.load(Ordering::Relaxed).clamp(65, 85);
+                    // Q70 keeps text crisp while cutting frame size ~35% vs Q80 for smoother relay FPS
+                    let quality = cap_rt.jpeg_quality.load(Ordering::Relaxed).clamp(55, 78);
                     let interval = Duration::from_secs_f64(1.0 / fps as f64);
                     let force = first_frame || last_sent.elapsed() >= Duration::from_millis(2000);
 
@@ -392,6 +398,7 @@ fn spawn_host_stream(runtime: AppRuntime, ws_base: String, session_id: String) {
                         prev_hash = new_hash;
                         first_frame = false;
                         last_sent = Instant::now();
+                        cap_in_flight.store(true, Ordering::Relaxed);
                         *cap_frame.lock().unwrap() = Some(pkt);
                         cap_notify.notify_one();
                     }
@@ -417,10 +424,14 @@ fn spawn_host_stream(runtime: AppRuntime, ws_base: String, session_id: String) {
                 _ = frame_notify.notified() => {
                     let pkt_opt = latest_frame.lock().unwrap().take();
                     if let Some(pkt) = pkt_opt {
-                        if ws_tx.send(Message::Binary(pkt.into())).await.is_err() {
+                        let send_res = ws_tx.send(Message::Binary(pkt.into())).await;
+                        frame_in_flight.store(false, Ordering::Relaxed);
+                        if send_res.is_err() {
                             stop_flag.store(true, Ordering::Relaxed);
                             break;
                         }
+                    } else {
+                        frame_in_flight.store(false, Ordering::Relaxed);
                     }
                 }
                 _ = tokio::time::sleep(Duration::from_millis(250)) => {}

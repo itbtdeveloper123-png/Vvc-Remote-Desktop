@@ -136,10 +136,18 @@ export class RemoteInputHandler {
     this._pendingMove = { normX, normY };
 
     const now = performance.now();
-    if (now - this._lastMoveTime >= 6) {
+    // Throttle to avoid flooding WebSocket relay (25ms while dragging, 40ms hovering)
+    const minInterval = this.isDragging ? 25 : 40;
+    if (now - this._lastMoveTime >= minInterval) {
       this._dispatchMouseMove();
     } else if (!this._rafId) {
-      this._rafId = requestAnimationFrame(() => this._dispatchMouseMove());
+      this._rafId = requestAnimationFrame(() => {
+        if (performance.now() - this._lastMoveTime >= minInterval) {
+          this._dispatchMouseMove();
+        } else {
+          this._rafId = null;
+        }
+      });
     }
   }
 
