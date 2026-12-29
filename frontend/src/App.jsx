@@ -190,7 +190,9 @@ export default function App() {
       } catch (_) {}
     };
     const updateTimeout = setTimeout(checkAppUpdate, 2000);
-    const updateInterval = setInterval(checkAppUpdate, 30 * 60 * 1000);
+    const updateInterval = setInterval(checkAppUpdate, 3 * 60 * 1000);
+    const onForceUpdate = () => checkAppUpdate();
+    window.addEventListener('vvc-force-update-check', onForceUpdate);
 
     return () => {
       clearInterval(incomingInterval);
@@ -198,6 +200,7 @@ export default function App() {
       clearInterval(pingInterval);
       clearTimeout(updateTimeout);
       clearInterval(updateInterval);
+      window.removeEventListener('vvc-force-update-check', onForceUpdate);
     };
   }, [loadHostInfo, loadHistory, loadPeers]);
 

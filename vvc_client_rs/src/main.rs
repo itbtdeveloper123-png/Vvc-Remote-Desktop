@@ -9,11 +9,15 @@ mod updater;
 mod web_api;
 
 use std::net::SocketAddr;
-use std::sync::mpsc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Arc,
+};
+use std::time::Duration;
 
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon as WindowIcon, WindowBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{
@@ -27,6 +31,11 @@ use crate::web_api::build_router;
 
 const ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
+#[derive(Debug, Clone, Copy)]
+enum UserEvent {
+    UpdateRequired,
+}
+
 fn load_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
     let img = image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png)
         .ok()?
@@ -37,8 +46,14 @@ fn load_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
 
 fn main() {
     let (port_tx, port_rx) = mpsc::channel::<u16>();
+    let start_hidden = std::env::args().any(|a| a == "--background" || a == "--minimized");
 
-    // Background Tokio runtime: local axum API + Home VPS relay client
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let update_required = Arc::new(AtomicBool::new(false));
+    let update_flag_bg = update_required.clone();
+
+    // Background Tokio runtime: local axum API + Home VPS relay client + background update watcher
     std::thread::Builder::new()
         .name("vvc-backend".to_string())
         .spawn(move || {
@@ -60,6 +75,21 @@ fn main() {
                 let port = listener.local_addr().expect("local_addr").port();
                 let _ = port_tx.send(port);
 
+                // Background update watcher: even if window is hidden in System Tray,
+                // automatically pops the window to the front when a new GitHub release is found.
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    loop {
+                        if let Ok(info) = updater::check_for_update().await {
+                            if info.update_available {
+                                update_flag_bg.store(true, Ordering::Relaxed);
+                                let _ = proxy.send_event(UserEvent::UpdateRequired);
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_secs(180)).await; // every 3 minutes
+                    }
+                });
+
                 let _ = axum::serve(listener, router).await;
             });
         })
@@ -68,9 +98,6 @@ fn main() {
     let port = port_rx.recv().expect("Failed to start local server");
     let url = format!("http://127.0.0.1:{port}/");
 
-    let start_hidden = std::env::args().any(|a| a == "--background" || a == "--minimized");
-
-    let event_loop = EventLoop::new();
     let icon_rgba = load_icon_rgba();
 
     let mut win_builder = WindowBuilder::new()
@@ -122,7 +149,13 @@ fn main() {
                 window.set_minimized(false);
                 window.set_focus();
             } else if ev.id == exit_id {
-                *control_flow = ControlFlow::Exit;
+                if !update_required.load(Ordering::Relaxed) {
+                    *control_flow = ControlFlow::Exit;
+                } else {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.set_focus();
+                }
             }
         }
 
@@ -139,14 +172,30 @@ fn main() {
             }
         }
 
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            // Hide to System Tray so background remote host stays online 24/7.
-            // Use Tray -> Exit to fully quit.
-            window.set_visible(false);
+        match event {
+            Event::UserEvent(UserEvent::UpdateRequired) => {
+                // Force window to pop up in front of everything even when hidden in System Tray!
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.set_always_on_top(true);
+                window.set_focus();
+                // Reload the UI so the Required Update modal appears immediately if not yet polled
+                let _ = _webview.evaluate_script("window.dispatchEvent(new Event('vvc-force-update-check'));");
+            }
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                if update_required.load(Ordering::Relaxed) {
+                    // Do not allow dismissing while a mandatory update is pending
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.set_focus();
+                } else {
+                    window.set_visible(false);
+                }
+            }
+            _ => {}
         }
     });
 }
