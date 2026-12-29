@@ -1,12 +1,15 @@
 use image::codecs::jpeg::JpegEncoder;
 use image::ExtendedColorType;
 use std::io::Cursor;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
     HGDIOBJ, SRCCOPY,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+use crate::dxgi_capture::{DxgiCaptureStatus, DxgiCapturer};
 
 const TILE_SIZE: usize = 128;
 
@@ -20,6 +23,8 @@ pub enum EncodedFrame {
 /// - Sends `[0x02]` delta packets containing ONLY changed 128x128 tiles (10x-50x smaller!).
 /// - Automatically sends `[0x01]` full JPEG when >60% of tiles change or on first/forced frame.
 pub struct ScreenCapturer {
+    dxgi: Option<DxgiCapturer>,
+    last_dxgi_retry: Instant,
     hdc_screen: HDC,
     hdc_mem: HDC,
     hbm: HBITMAP,
@@ -40,6 +45,8 @@ unsafe impl Send for ScreenCapturer {}
 impl ScreenCapturer {
     pub fn new() -> Self {
         Self {
+            dxgi: DxgiCapturer::try_new(),
+            last_dxgi_retry: Instant::now(),
             hdc_screen: std::ptr::null_mut(),
             hdc_mem: std::ptr::null_mut(),
             hbm: std::ptr::null_mut(),
@@ -138,59 +145,97 @@ impl ScreenCapturer {
         false
     }
 
-    /// Captures the primary screen and emits either a `[0x01]` full JPEG or `[0x02]` dirty-rect tile delta.
+    /// Captures the primary screen (GPU DXGI first, automatic Win32 GDI fallback)
+    /// and emits either a `[0x01]` full JPEG or `[0x02]` dirty-rect tile delta.
     pub fn capture_delta(&mut self, quality: u8, force_full: bool) -> Option<EncodedFrame> {
-        unsafe {
-            let src_w = GetSystemMetrics(SM_CXSCREEN);
-            let src_h = GetSystemMetrics(SM_CYSCREEN);
-            if src_w <= 0 || src_h <= 0 || !self.ensure_resources(src_w, src_h) {
-                return None;
+        let mut captured_via_dxgi = false;
+
+        // Periodically try to re-enable DXGI if it was previously lost (e.g. after UAC/unlock)
+        if self.dxgi.is_none() && self.last_dxgi_retry.elapsed() >= Duration::from_secs(3) {
+            self.dxgi = DxgiCapturer::try_new();
+            self.last_dxgi_retry = Instant::now();
+        }
+
+        if let Some(ref mut dxgi) = self.dxgi {
+            match dxgi.acquire_frame(16, &mut self.bgra) {
+                DxgiCaptureStatus::Frame { width, height } => {
+                    if self.width as usize != width || self.height as usize != height {
+                        self.width = width as i32;
+                        self.height = height as i32;
+                        self.prev_bgra.resize(width * height * 4, 0);
+                        self.has_prev = false;
+                    }
+                    captured_via_dxgi = true;
+                }
+                DxgiCaptureStatus::Timeout => {
+                    // Zero GPU desktop change: skip encoding completely (unless a sharp keyframe is forced)
+                    if !force_full || !self.has_prev {
+                        return None;
+                    }
+                    // For forced sharp keyframe, reuse the latest cached self.bgra
+                    captured_via_dxgi = true;
+                }
+                DxgiCaptureStatus::Unavailable => {
+                    // Drop DXGI and transparently fall back to Win32 GDI for this frame
+                    self.dxgi = None;
+                    self.last_dxgi_retry = Instant::now();
+                }
             }
+        }
 
-            let ok = BitBlt(
-                self.hdc_mem,
-                0,
-                0,
-                src_w,
-                src_h,
-                self.hdc_screen,
-                0,
-                0,
-                SRCCOPY,
-            );
-            if ok == 0 {
-                self.release_gdi();
-                return None;
-            }
+        if !captured_via_dxgi {
+            unsafe {
+                let src_w = GetSystemMetrics(SM_CXSCREEN);
+                let src_h = GetSystemMetrics(SM_CYSCREEN);
+                if src_w <= 0 || src_h <= 0 || !self.ensure_resources(src_w, src_h) {
+                    return None;
+                }
 
-            let mut bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: src_w,
-                    biHeight: -src_h, // top-down DIB
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    biSizeImage: 0,
-                    biXPelsPerMeter: 0,
-                    biYPelsPerMeter: 0,
-                    biClrUsed: 0,
-                    biClrImportant: 0,
-                },
-                bmiColors: [std::mem::zeroed(); 1],
-            };
+                let ok = BitBlt(
+                    self.hdc_mem,
+                    0,
+                    0,
+                    src_w,
+                    src_h,
+                    self.hdc_screen,
+                    0,
+                    0,
+                    SRCCOPY,
+                );
+                if ok == 0 {
+                    self.release_gdi();
+                    return None;
+                }
 
-            let lines = GetDIBits(
-                self.hdc_mem,
-                self.hbm,
-                0,
-                src_h as u32,
-                self.bgra.as_mut_ptr() as *mut _,
-                &mut bmi,
-                DIB_RGB_COLORS,
-            );
-            if lines == 0 {
-                return None;
+                let mut bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: src_w,
+                        biHeight: -src_h, // top-down DIB
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB,
+                        biSizeImage: 0,
+                        biXPelsPerMeter: 0,
+                        biYPelsPerMeter: 0,
+                        biClrUsed: 0,
+                        biClrImportant: 0,
+                    },
+                    bmiColors: [std::mem::zeroed(); 1],
+                };
+
+                let lines = GetDIBits(
+                    self.hdc_mem,
+                    self.hbm,
+                    0,
+                    src_h as u32,
+                    self.bgra.as_mut_ptr() as *mut _,
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                );
+                if lines == 0 {
+                    return None;
+                }
             }
         }
 

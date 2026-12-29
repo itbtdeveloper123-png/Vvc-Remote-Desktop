@@ -2,6 +2,7 @@
 
 mod autostart;
 mod capture;
+mod dxgi_capture;
 mod input;
 mod relay;
 mod store;

@@ -1,6 +1,6 @@
 [package]
 name = "vvc-remote-client"
-version = "2.3.0"
+version = "2.4.0"
 edition = "2021"
 
 [dependencies]
@@ -19,6 +19,13 @@ tao = "0.30"
 wry = "0.47"
 tray-icon = "0.19"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
