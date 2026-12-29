@@ -1,0 +1,49 @@
+name: Build & Release Vvc Remote (Rust)
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build React frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: vvc_client_rs
+
+      - name: Build VvcRemote_Rust.exe (release)
+        working-directory: vvc_client_rs
+        run: cargo build --release
+
+      - name: Rename binary for release
+        shell: pwsh
+        run: Copy-Item "vvc_client_rs\target\release\vvc-remote-client.exe" "VvcRemote_Rust.exe" -Force
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: VvcRemote_Rust.exe
+          generate_release_notes: true

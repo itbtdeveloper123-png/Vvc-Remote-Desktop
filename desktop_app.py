@@ -177,7 +177,7 @@ class DesktopApplication:
 
         # 5. Initialize Cloud Relay Client (Global WAN Signaling)
         self.cloud_relay = None
-        relay_url = getattr(CONFIG.network, "central_relay_url", "https://vvc.alwaysdata.net")
+        relay_url = getattr(CONFIG.network, "central_relay_url", "https://vvc-remote-relay.onrender.com")
         if relay_url:
             try:
                 from app.network.cloud_relay import CloudRelayClient
@@ -303,6 +303,13 @@ def kill_legacy_instances():
             capture_output=True,
             startupinfo=startupinfo
         )
+        # Also kill old installed VvcRemote.exe if running from outside current python script
+        if not getattr(sys, "frozen", False):
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "VvcRemote.exe", "/T"],
+                capture_output=True,
+                startupinfo=startupinfo
+            )
     except Exception:
         pass
 

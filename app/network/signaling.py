@@ -306,14 +306,17 @@ def create_app(
             return {"success": False, "message": "មិនអាចភ្ជាប់ទៅកាន់កុំព្យូទ័រខ្លួនឯងបានទេ (Cannot connect to your own desktop)"}
 
         # 4. Check Central Cloud Relay (Global WAN)
-        relay_url = getattr(CONFIG.network, "central_relay_url", "https://vvc.alwaysdata.net")
+        relay_url = getattr(CONFIG.network, "central_relay_url", "https://uncombable-tari-brawly.ngrok-free.dev")
         if relay_url:
             try:
                 import urllib.request
                 import json
                 req = urllib.request.Request(
                     f"{relay_url.rstrip('/')}/api/resolve/{norm_clean}",
-                    headers={"User-Agent": "VvcRemote/1.2"}
+                    headers={
+                        "User-Agent": "VvcRemote/1.2",
+                        "ngrok-skip-browser-warning": "true"
+                    }
                 )
                 with urllib.request.urlopen(req, timeout=3.0) as resp:
                     if resp.status == 200:
@@ -439,7 +442,7 @@ def create_app(
     @app.get("/api/settings/relay")
     async def get_relay_settings(request: Request):
         require_host_authorization(request)
-        current_url = cloud_relay.relay_url if cloud_relay else getattr(CONFIG.network, "central_relay_url", "https://vvc.alwaysdata.net")
+        current_url = cloud_relay.relay_url if cloud_relay else getattr(CONFIG.network, "central_relay_url", "https://uncombable-tari-brawly.ngrok-free.dev")
         connected = bool(cloud_relay.connected) if cloud_relay else False
         return {
             "success": True,
@@ -467,6 +470,21 @@ def create_app(
                 "relay_url": clean_url,
                 "message": "Relay URL updated successfully"
             }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    @app.post("/api/settings/display")
+    async def update_display_settings(req: Request):
+        try:
+            data = await req.json()
+            if "fps" in data:
+                new_fps = int(data["fps"])
+                CONFIG.capture.target_fps = new_fps
+                capture_engine.target_fps = new_fps
+                capture_engine.interval = 1.0 / max(1, new_fps)
+                from app.core.database import DB
+                DB.set_setting("target_fps", str(new_fps))
+            return {"success": True, "target_fps": capture_engine.target_fps}
         except Exception as e:
             return {"success": False, "error": str(e)}
 

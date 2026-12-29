@@ -15,6 +15,21 @@ from typing import Optional, Callable, Dict, Any
 logger = logging.getLogger("CloudRelayClient")
 
 
+def _get_headers_arg() -> dict:
+    headers = {"ngrok-skip-browser-warning": "true"}
+    try:
+        import inspect
+        import websockets
+        sig = inspect.signature(websockets.connect)
+        if "additional_headers" in sig.parameters:
+            return {"additional_headers": headers}
+        if "extra_headers" in sig.parameters:
+            return {"extra_headers": headers}
+    except Exception:
+        pass
+    return {"additional_headers": headers}
+
+
 class CloudRelayClient:
     def __init__(
         self,
@@ -136,59 +151,83 @@ class CloudRelayClient:
 
             logger.info(f"[CloudRelay] Starting Stream Bridge for session {session_id} to {stream_ws_url}...")
 
-            extra_headers = {"ngrok-skip-browser-warning": "true"}
-            try:
-                async with websockets.connect(
-                    stream_ws_url,
-                    ping_interval=20,
-                    ping_timeout=15,
-                    close_timeout=5,
-                    extra_headers=extra_headers
-                ) as ws:
-                    logger.info(f"[CloudRelay] Stream Bridge active for session {session_id}")
+            while self.running:
+                try:
+                    async with websockets.connect(
+                        stream_ws_url,
+                        ping_interval=20,
+                        ping_timeout=15,
+                        close_timeout=5,
+                        **_get_headers_arg()
+                    ) as ws:
+                        logger.info(f"[CloudRelay] Stream Bridge active for session {session_id}")
 
-                    # Receiver sub-task for remote mouse/keyboard control
-                    async def _input_listener():
+                        # Receiver sub-task for remote mouse/keyboard control & latency ping/pong
+                        async def _input_listener():
+                            try:
+                                while self.running:
+                                    text = await ws.recv()
+                                    if isinstance(text, str):
+                                        try:
+                                            msg = json.loads(text)
+                                            msg_type = msg.get("type")
+                                            if msg_type == "ping":
+                                                pong = json.dumps({"type": "pong", "clientTime": msg.get("time")})
+                                                await ws.send(pong)
+                                            elif msg_type == "set_cursor_mode":
+                                                capture_engine.capture_cursor = msg.get("capture_cursor", True)
+                                            else:
+                                                input_injector.handle_client_message(msg)
+                                        except Exception:
+                                            pass
+                            except Exception:
+                                pass
+
+                        listener_task = asyncio.create_task(_input_listener())
+
                         try:
+                            # Adaptive low-latency sender loop optimized for mobile SIM & 4G/5G
+                            relay_fps = min(getattr(capture_engine, "target_fps", 25), 25)
+                            interval = 1.0 / max(1, relay_fps)
+                            logger.info(f"[CloudRelay] Active relay stream running at {relay_fps} FPS with AnyDesk delta compression")
+
                             while self.running:
-                                text = await ws.recv()
-                                if isinstance(text, str):
+                                t0 = time.perf_counter()
+
+                                # Fetch downscaled 720p/Q55 frame with AnyDesk delta change detection
+                                if hasattr(capture_engine, "get_relay_frame_jpeg"):
+                                    jpeg_bytes = capture_engine.get_relay_frame_jpeg(max_width=1280, quality=55)
+                                else:
+                                    jpeg_bytes = capture_engine.get_latest_frame_jpeg()
+
+                                if jpeg_bytes:
+                                    packet = b"\x01" + jpeg_bytes
+                                    t_send = time.perf_counter()
                                     try:
-                                        msg = json.loads(text)
-                                        if msg.get("type") == "set_cursor_mode":
-                                            capture_engine.capture_cursor = msg.get("capture_cursor", True)
-                                        else:
-                                            input_injector.handle_client_message(msg)
+                                        await ws.send(packet)
                                     except Exception:
-                                        pass
-                        except Exception:
-                            pass
+                                        break
+                                    send_took = time.perf_counter() - t_send
+                                    # Congestion detection: if socket send took long, skip delay to prevent bufferbloat
+                                    if send_took > interval:
+                                        await asyncio.sleep(0.005)
+                                        continue
 
-                    listener_task = asyncio.create_task(_input_listener())
-
-                    try:
-                        # Sender loop for desktop frames (30 FPS)
-                        interval = 1.0 / 30.0
-                        while self.running:
-                            t0 = time.perf_counter()
-                            jpeg_bytes = capture_engine.get_latest_frame_jpeg()
-                            if jpeg_bytes:
-                                packet = b"\x01" + jpeg_bytes
-                                await ws.send(packet)
-
-                            elapsed = time.perf_counter() - t0
-                            sleep_time = interval - elapsed
-                            if sleep_time > 0.001:
-                                await asyncio.sleep(sleep_time)
-                            else:
-                                await asyncio.sleep(0.002)
-                    finally:
-                        listener_task.cancel()
-            except Exception as err:
-                logger.warning(f"[CloudRelay] Stream Bridge ended for {session_id}: {err}")
-            finally:
-                with self._lock:
-                    self._active_stream_sessions.pop(session_id, None)
+                                elapsed = time.perf_counter() - t0
+                                sleep_time = interval - elapsed
+                                if sleep_time > 0.001:
+                                    await asyncio.sleep(sleep_time)
+                                else:
+                                    await asyncio.sleep(0.002)
+                        finally:
+                            listener_task.cancel()
+                except Exception as err:
+                    if not self.running:
+                        break
+                    logger.warning(f"[CloudRelay] Stream Bridge interrupted for {session_id}: {err}. Reconnecting in 1s...")
+                    await asyncio.sleep(1.0)
+            with self._lock:
+                self._active_stream_sessions.pop(session_id, None)
 
         loop = self._loop or asyncio.get_event_loop()
         if loop and loop.is_running():
@@ -220,13 +259,12 @@ class CloudRelayClient:
             try:
                 ws_url = self.get_ws_url()
                 logger.info(f"Connecting to Central Cloud Signaling: {ws_url}...")
-                extra_headers = {"ngrok-skip-browser-warning": "true"}
                 async with websockets.connect(
                     ws_url,
                     ping_interval=20,
                     ping_timeout=15,
                     close_timeout=5,
-                    extra_headers=extra_headers
+                    **_get_headers_arg()
                 ) as ws:
                     self.ws = ws
                     self.connected = True

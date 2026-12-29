@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import time
-from typing import Dict
+from typing import Dict, Optional, Any, List
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -207,16 +207,17 @@ class StreamRelayManager:
     Manages active streaming sessions across WAN between Host and Client.
     Directly bridges high-speed binary frame packets and mouse/keyboard inputs
     between host and client over WebSocket (WSS), bypassing NAT/Firewall completely.
+    Includes zero-bufferbloat single-slot frame pacing for mobile/SIM networks.
     """
     def __init__(self):
-        # session_id -> {"host": WebSocket, "client": WebSocket}
+        # session_id -> {"host": WebSocket, "client": WebSocket, "latest_frame": bytes, "flushing": bool}
         self.sessions: Dict[str, dict] = {}
         self._lock = asyncio.Lock()
 
     async def register(self, session_id: str, role: str, ws: WebSocket):
         async with self._lock:
             if session_id not in self.sessions:
-                self.sessions[session_id] = {"host": None, "client": None}
+                self.sessions[session_id] = {"host": None, "client": None, "latest_frame": None, "flushing": False}
             self.sessions[session_id][role] = ws
             peer_role = "client" if role == "host" else "host"
             return self.sessions[session_id].get(peer_role)
@@ -234,6 +235,37 @@ class StreamRelayManager:
             return None
         peer_role = "client" if role == "host" else "host"
         return sess.get(peer_role)
+
+    async def forward_frame_drop_stale(self, session_id: str, client_ws: WebSocket, frame_bytes: bytes):
+        """Buffers only the single freshest frame. Stale delayed frames are immediately dropped."""
+        sess = self.sessions.get(session_id)
+        if not sess:
+            return
+        sess["latest_frame"] = frame_bytes
+        if not sess.get("flushing"):
+            sess["flushing"] = True
+            asyncio.create_task(self._flush_loop(session_id, client_ws))
+
+    async def _flush_loop(self, session_id: str, client_ws: WebSocket):
+        try:
+            while True:
+                sess = self.sessions.get(session_id)
+                if not sess or sess.get("client") != client_ws:
+                    break
+                frame = sess.get("latest_frame")
+                if not frame:
+                    break
+                sess["latest_frame"] = None
+                await client_ws.send_bytes(frame)
+        except Exception:
+            pass
+        finally:
+            sess = self.sessions.get(session_id)
+            if sess:
+                sess["flushing"] = False
+                if sess.get("latest_frame") and sess.get("client") == client_ws:
+                    sess["flushing"] = True
+                    asyncio.create_task(self._flush_loop(session_id, client_ws))
 
 stream_manager = StreamRelayManager()
 
@@ -263,10 +295,13 @@ async def relay_stream_endpoint(websocket: WebSocket, session_id: str, role: str
             if "bytes" in msg and msg["bytes"]:
                 target_ws = stream_manager.get_peer(session_id, role)
                 if target_ws:
-                    try:
-                        await target_ws.send_bytes(msg["bytes"])
-                    except Exception:
-                        pass
+                    if role == "host":
+                        await stream_manager.forward_frame_drop_stale(session_id, target_ws, msg["bytes"])
+                    else:
+                        try:
+                            await target_ws.send_bytes(msg["bytes"])
+                        except Exception:
+                            pass
             elif "text" in msg and msg["text"]:
                 target_ws = stream_manager.get_peer(session_id, role)
                 if target_ws:

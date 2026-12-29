@@ -301,6 +301,55 @@ class ScreenCaptureEngine:
             self._cached_jpeg_timestamp = self._frame_timestamp
             return self._latest_jpeg
 
+    def get_relay_frame_jpeg(self, max_width: int = 1280, quality: int = 55, force_refresh: bool = False) -> Optional[bytes]:
+        """
+        Returns an optimized, downscaled, low-bandwidth JPEG frame designed specifically
+        for mobile SIM, 4G/5G, and high-latency WAN relay streaming.
+        Uses AnyDesk-style screen motion/diff detection: if the screen hasn't changed,
+        it skips sending frames (dropping idle bandwidth to 0 KB/s), sending a full refresh
+        only once every 1.5 seconds or immediately when cursor/pixels change.
+        """
+        self._last_request_time = time.time()
+        now = self._last_request_time
+        with self._lock:
+            if self._latest_bgr is None:
+                return None
+
+            # Fast 160x90 thumbnail difference check (<0.1ms)
+            is_changed = False
+            current_thumb = cv2.resize(self._latest_bgr, (160, 90), interpolation=cv2.INTER_NEAREST)
+            last_thumb = getattr(self, "_last_relay_thumbnail", None)
+            last_send_time = getattr(self, "_last_relay_send_time", 0.0)
+
+            if last_thumb is None or force_refresh:
+                is_changed = True
+            else:
+                diff = cv2.absdiff(current_thumb, last_thumb)
+                if np.count_nonzero(diff > 8) > 2:
+                    is_changed = True
+
+            # If motionless and within 1.5s refresh window, skip frame transmission (AnyDesk Delta mode)
+            if not is_changed and not force_refresh and (now - last_send_time < 1.5):
+                return None
+
+            self._last_relay_thumbnail = current_thumb
+            self._last_relay_send_time = now
+
+            h, w = self._latest_bgr.shape[:2]
+            if w > max_width:
+                scale = max_width / float(w)
+                new_w = max_width
+                new_h = int(h * scale)
+                frame_to_encode = cv2.resize(self._latest_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+            else:
+                frame_to_encode = self._latest_bgr
+
+            encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), quality, int(cv2.IMWRITE_JPEG_OPTIMIZE), 0]
+            _, enc_jpg = cv2.imencode(".jpg", frame_to_encode, encode_param)
+            self._latest_relay_jpeg = enc_jpg.tobytes()
+            self._cached_relay_timestamp = self._frame_timestamp
+            return self._latest_relay_jpeg
+
     def get_stats(self) -> dict:
         """Returns current capture statistics."""
         with self._lock:

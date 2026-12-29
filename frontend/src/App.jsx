@@ -70,6 +70,11 @@ export default function App() {
   // --- Live Telemetry Ping ---
   const [livePing, setLivePing] = useState(4);
 
+  // --- GitHub Auto-Update State ---
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [updating, setUpdating] = useState(false);
+
   // --- Toasts State ---
   const [toasts, setToasts] = useState([]);
 
@@ -155,10 +160,27 @@ export default function App() {
     // Refresh host ping every 8 seconds
     const pingInterval = setInterval(loadHostInfo, 8000);
 
+    // Check GitHub Releases for app updates (on startup + every 6 hours)
+    const checkAppUpdate = async () => {
+      try {
+        const res = await fetch('/api/update/check');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && data.update_available) {
+          setUpdateInfo(data);
+          setUpdateDismissed(false);
+        }
+      } catch (_) {}
+    };
+    const updateTimeout = setTimeout(checkAppUpdate, 4000);
+    const updateInterval = setInterval(checkAppUpdate, 6 * 60 * 60 * 1000);
+
     return () => {
       clearInterval(incomingInterval);
       clearInterval(peerInterval);
       clearInterval(pingInterval);
+      clearTimeout(updateTimeout);
+      clearInterval(updateInterval);
     };
   }, [loadHostInfo, loadHistory, loadPeers]);
 
@@ -667,6 +689,93 @@ export default function App() {
         onDeleteContact={handleDeleteSession}
         onToast={showToast}
       />
+
+      {/* GitHub Auto-Update Banner */}
+      {updateInfo && updateInfo.update_available && !updateDismissed && (
+        <div
+          style={{
+            position: 'fixed',
+            right: '18px',
+            bottom: '44px',
+            zIndex: 9999,
+            background: 'rgba(19, 25, 39, 0.96)',
+            border: '1px solid rgba(239, 68, 68, 0.55)',
+            borderRadius: '14px',
+            padding: '14px 16px',
+            width: '320px',
+            boxShadow: '0 14px 40px rgba(0,0,0,0.55)',
+            backdropFilter: 'blur(12px)',
+            color: '#f8fafc',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+            <strong style={{ fontSize: '13.5px', color: '#f8fafc' }}>
+              Update Available: v{updateInfo.latest_version}
+            </strong>
+            <span style={{ fontSize: '11px', color: '#94a3b8' }}>
+              v{updateInfo.current_version}
+            </span>
+          </div>
+          <div style={{ fontSize: '12px', color: '#cbd5e1', marginBottom: '12px', lineHeight: '1.4' }}>
+            មានជំនាន់ថ្មីនៅលើ GitHub។ ចុច Update ដើម្បីទាញយក និង Restart ស្វ័យប្រវត្តិ!
+          </div>
+          <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              disabled={updating}
+              onClick={() => setUpdateDismissed(true)}
+              style={{
+                background: 'rgba(255,255,255,0.06)',
+                border: '1px solid rgba(255,255,255,0.12)',
+                color: '#cbd5e1',
+                borderRadius: '8px',
+                padding: '7px 12px',
+                fontSize: '12px',
+                cursor: 'pointer',
+              }}
+            >
+              Later
+            </button>
+            <button
+              type="button"
+              disabled={updating}
+              onClick={async () => {
+                setUpdating(true);
+                showToast(`Downloading v${updateInfo.latest_version}...`, 'info');
+                try {
+                  const res = await fetch('/api/update/install', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ download_url: updateInfo.download_url }),
+                  });
+                  const data = await res.json();
+                  if (data && data.success) {
+                    showToast('Update ready! Restarting app...', 'success');
+                  } else {
+                    showToast(data?.message || 'Update failed', 'error');
+                    setUpdating(false);
+                  }
+                } catch (_) {
+                  showToast('Update download failed', 'error');
+                  setUpdating(false);
+                }
+              }}
+              style={{
+                background: '#ef4444',
+                border: 'none',
+                color: '#fff',
+                borderRadius: '8px',
+                padding: '7px 14px',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: updating ? 'wait' : 'pointer',
+              }}
+            >
+              {updating ? 'Updating...' : 'Update Now'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Notification Toast Stack */}
       <Toast toasts={toasts} onDismiss={dismissToast} />

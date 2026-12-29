@@ -16,14 +16,14 @@ def get_default_relay_url() -> str:
         pass
     try:
         from pathlib import Path
-        cur_tunnel = Path(__file__).resolve().parent.parent / "server" / "current_tunnel_url.txt"
+        cur_tunnel = Path(__file__).resolve().parent.parent / "vps_server_pack" / "current_tunnel_url.txt"
         if cur_tunnel.exists():
             val = cur_tunnel.read_text(encoding="utf-8").strip()
             if val.startswith("http"):
                 return val
     except Exception:
         pass
-    return "https://vvc.alwaysdata.net"
+    return "https://uncombable-tari-brawly.ngrok-free.dev"
 
 @dataclass
 class NetworkConfig:
@@ -33,12 +33,17 @@ class NetworkConfig:
     ice_servers: List[dict] = field(default_factory=lambda: [
         {"urls": "stun:stun.l.google.com:19302"},
         {"urls": "stun:stun1.l.google.com:19302"},
-        {"urls": "stun:stun2.l.google.com:19302"},
-        {"urls": "stun:stun3.l.google.com:19302"},
-        {"urls": "stun:stun4.l.google.com:19302"},
         {"urls": "stun:stun.cloudflare.com:3478"},
-        {"urls": "stun:stun.services.mozilla.com"},
-        {"urls": "stun:stun.syncthing.net:3478"}
+        {"urls": "stun:relay.metered.ca:80"},
+        {
+            "urls": [
+                "turn:relay.metered.ca:80",
+                "turn:relay.metered.ca:443",
+                "turn:relay.metered.ca:443?transport=tcp"
+            ],
+            "username": "openrelayproject",
+            "credential": "openrelayproject"
+        }
     ])
 
 @dataclass

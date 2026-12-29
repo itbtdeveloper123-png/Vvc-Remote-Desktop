@@ -26,3 +26,13 @@ frontend/.vite/
 *.log
 .DS_Store
 Thumbs.db
+
+# Rust build artifacts & local release staging
+target/
+**/target/
+github_release/
+vps_server_pack/devices.json
+vps_server_pack/logs/
+vps_server_pack/*_token.txt
+vps_server_pack/ngrok_domain.txt
+vps_server_pack/current_tunnel_url.txt

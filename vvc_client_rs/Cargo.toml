@@ -1,0 +1,37 @@
+[package]
+name = "vvc-remote-client"
+version = "2.1.0"
+edition = "2021"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+rand = "0.9"
+rustls = { version = "0.23", features = ["aws-lc-rs"] }
+tower-http = { version = "0.6", features = ["cors"] }
+include_dir = "0.7"
+tao = "0.30"
+wry = "0.47"
+tray-icon = "0.19"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_Registry",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

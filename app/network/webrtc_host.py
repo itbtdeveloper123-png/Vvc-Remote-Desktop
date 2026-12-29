@@ -15,16 +15,15 @@ from app.core.input_injector import Win32InputInjector
 from app.core.security import SessionSecurityManager
 from app.config import CONFIG
 
-# Optimize WebRTC Video Codecs for Crisp Desktop / Remote Workspace Streaming
-# 1. Raise Bitrates: Default aiortc was 500 kbps (VP8) / 1000 kbps (H264), capped at 1.5-3.0 Mbps.
-# We raise default to 8 Mbps, minimum floor to 3 Mbps (never blur out during motion), and max to 20 Mbps.
-vpx_codec.MIN_BITRATE = 3_000_000
-vpx_codec.DEFAULT_BITRATE = 8_000_000
-vpx_codec.MAX_BITRATE = 20_000_000
+# Optimize WebRTC Video Codecs for Crisp Desktop & Mobile SIM / 4G / 5G Streaming
+# Default bitrate tuned to 1.8 Mbps with a 400 kbps floor and 6 Mbps ceiling for smooth AnyDesk-like performance
+vpx_codec.MIN_BITRATE = 400_000
+vpx_codec.DEFAULT_BITRATE = 1_800_000
+vpx_codec.MAX_BITRATE = 6_000_000
 
-h264_codec.MIN_BITRATE = 3_000_000
-h264_codec.DEFAULT_BITRATE = 8_000_000
-h264_codec.MAX_BITRATE = 20_000_000
+h264_codec.MIN_BITRATE = 400_000
+h264_codec.DEFAULT_BITRATE = 1_800_000
+h264_codec.MAX_BITRATE = 6_000_000
 
 # 2. Limit VP8 qmax to prevent blurry compression artifacts when scrolling or typing
 _orig_vpx_encode = vpx_codec.Vp8Encoder.encode
@@ -184,15 +183,15 @@ class WebRTCHostManager:
 
         answer = await pc.createAnswer()
         ans_sdp = answer.sdp
-        # Inject high bandwidth (16 Mbps) and Google BWE flags for ultra crisp desktop text and fonts
+        # Inject adaptive bandwidth (3 Mbps) and Google BWE flags for smooth mobile SIM streaming
         if "m=video" in ans_sdp and "b=AS:" not in ans_sdp:
-            ans_sdp = ans_sdp.replace("c=IN IP4 0.0.0.0\r\n", "c=IN IP4 0.0.0.0\r\nb=AS:16000\r\nb=TIAS:16000000\r\n", 1)
+            ans_sdp = ans_sdp.replace("c=IN IP4 0.0.0.0\r\n", "c=IN IP4 0.0.0.0\r\nb=AS:3000\r\nb=TIAS:3000000\r\n", 1)
 
         # Inject google bitrate flags into video fmtp lines
         lines = []
         for line in ans_sdp.split("\r\n"):
             if line.startswith("a=fmtp:") and "x-google-min-bitrate" not in line:
-                line += ";x-google-min-bitrate=3000;x-google-start-bitrate=8000;x-google-max-bitrate=20000"
+                line += ";x-google-min-bitrate=400;x-google-start-bitrate=1800;x-google-max-bitrate=6000"
             lines.append(line)
         ans_sdp = "\r\n".join(lines)
 

@@ -18,8 +18,8 @@ export function TitleBar({
           <span className="traffic-dot zoom" title="Maximize" />
         </div>
 
-        <div className="brand-icon-box" style={{ marginLeft: 8 }}>
-          <Monitor size={16} />
+        <div className="brand-icon-box" style={{ marginLeft: 8, background: '#fff', padding: 2, overflow: 'hidden' }}>
+          <img src="/icon.png" alt="Vvc Remote" style={{ width: '100%', height: '100%', objectFit: 'contain', borderRadius: 6 }} />
         </div>
         <div className="brand-name">
           Vvc <span>Remote</span>

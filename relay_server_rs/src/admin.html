@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="km">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Vvc Remote — Admin Console</title>
+<style>
+  :root {
+    --bg: #07090e;
+    --bar: #0a0e17;
+    --card: #131927;
+    --inset: #0c101a;
+    --border: rgba(255,255,255,0.09);
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --dim: #64748b;
+    --crimson: #ef4444;
+    --crimson-hover: #dc2626;
+    --emerald: #10b981;
+    --cyan: #06b6d4;
+    --amber: #f59e0b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Segoe UI', 'Kantumruy Pro', -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+  }
+  .hidden { display: none !important; }
+  .btn {
+    border: 1px solid var(--border);
+    background: #1b2436;
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 9px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    transition: 0.15s;
+  }
+  .btn:hover { background: #26324a; }
+  .btn-primary {
+    background: var(--crimson);
+    border-color: var(--crimson);
+    color: #fff;
+  }
+  .btn-primary:hover { background: var(--crimson-hover); }
+  .btn-green {
+    background: rgba(16,185,129,0.16);
+    border-color: rgba(16,185,129,0.5);
+    color: var(--emerald);
+  }
+  .btn-green:hover { background: var(--emerald); color: #052e16; }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  input {
+    background: var(--inset);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 10px 13px;
+    border-radius: 9px;
+    font-size: 14px;
+    outline: none;
+  }
+  input:focus { border-color: var(--crimson); }
+
+  /* Login */
+  .login-wrap {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: radial-gradient(circle at top left, rgba(239,68,68,0.15), transparent 45%),
+                radial-gradient(circle at bottom right, rgba(6,182,212,0.12), transparent 45%);
+  }
+  .login-card {
+    width: 100%;
+    max-width: 390px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 30px;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 6px;
+  }
+  .brand-dot {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: var(--crimson);
+    box-shadow: 0 0 12px var(--crimson);
+  }
+  .login-card h1 { font-size: 20px; font-weight: 700; }
+  .login-card p { font-size: 12.5px; color: var(--muted); margin-bottom: 20px; }
+  .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+  .field label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--dim); font-weight: 700; }
+  .err { color: #f87171; font-size: 12.5px; min-height: 18px; margin-bottom: 8px; }
+
+  /* Header */
+  header {
+    background: var(--bar);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .hdr-title { display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 700; }
+  .badge {
+    font-size: 11px; padding: 3px 9px; border-radius: 99px;
+    background: rgba(239,68,68,0.14); color: #f87171; border: 1px solid rgba(239,68,68,0.35);
+  }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px; }
+
+  /* Stats */
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 14px;
+    margin-bottom: 20px;
+  }
+  .stat {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px 18px;
+  }
+  .stat .label { font-size: 11px; color: var(--dim); text-transform: uppercase; font-weight: 700; letter-spacing: 0.05em; }
+  .stat .val { font-size: 28px; font-weight: 800; margin-top: 4px; }
+
+  /* Toolbar */
+  .toolbar {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
+  .toolbar input { flex: 1; min-width: 220px; }
+
+  /* Grid */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    gap: 14px;
+  }
+  .pc-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    transition: 0.15s;
+  }
+  .pc-card:hover { border-color: rgba(255,255,255,0.2); }
+  .pc-card.online { border-color: rgba(16,185,129,0.35); }
+  .pc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  .pc-name { font-size: 16px; font-weight: 700; word-break: break-word; }
+  .pc-host { font-size: 11.5px; color: var(--dim); margin-top: 2px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 99px; font-size: 11px; font-weight: 700;
+    white-space: nowrap;
+  }
+  .pill.on { background: rgba(16,185,129,0.14); color: var(--emerald); }
+  .pill.off { background: rgba(100,116,139,0.18); color: var(--muted); }
+  .pc-id {
+    background: var(--inset);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-family: Consolas, monospace;
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--cyan);
+  }
+  .pc-meta { font-size: 11.5px; color: var(--dim); display: flex; justify-content: space-between; }
+  .pc-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .pc-actions .btn { flex: 1; text-align: center; padding: 8px 10px; font-size: 12.5px; }
+
+  /* Live Viewer Overlay */
+  .viewer {
+    position: fixed; inset: 0; background: #000; z-index: 100;
+    display: flex; flex-direction: column;
+  }
+  .viewer-bar {
+    background: var(--bar);
+    border-bottom: 1px solid var(--border);
+    padding: 8px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 13px;
+  }
+  .viewer-stage {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    position: relative;
+    outline: none;
+  }
+  .viewer-stage img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    user-select: none;
+    -webkit-user-drag: none;
+    cursor: crosshair;
+  }
+  .viewer-msg {
+    position: absolute;
+    color: var(--muted);
+    font-size: 15px;
+    text-align: center;
+    padding: 20px;
+  }
+  .empty {
+    grid-column: 1 / -1;
+    text-align: center;
+    padding: 50px 20px;
+    color: var(--dim);
+    background: var(--card);
+    border: 1px dashed var(--border);
+    border-radius: 14px;
+  }
+</style>
+</head>
+<body>
+
+<!-- Login Screen -->
+<div id="loginScreen" class="login-wrap">
+  <form id="loginForm" class="login-card">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>Vvc Remote Admin</h1>
+    </div>
+    <p>Sign in to manage and remote into all staff computers</p>
+    <div class="field">
+      <label>Admin Username</label>
+      <input id="loginUser" type="text" value="admin" autocomplete="username" required />
+    </div>
+    <div class="field">
+      <label>Password</label>
+      <input id="loginPass" type="password" placeholder="Enter admin password" autocomplete="current-password" required />
+    </div>
+    <div id="loginErr" class="err"></div>
+    <button type="submit" class="btn btn-primary" style="width:100%; padding:11px;">Sign In</button>
+  </form>
+</div>
+
+<!-- Dashboard -->
+<div id="dashScreen" class="hidden">
+  <header>
+    <div class="hdr-title">
+      <span class="brand-dot"></span>
+      <span>Vvc Remote</span>
+      <span class="badge">ADMIN CONSOLE</span>
+    </div>
+    <div style="display:flex; align-items:center; gap:10px;">
+      <span id="adminLabel" style="font-size:12.5px; color:var(--muted);"></span>
+      <button class="btn" id="refreshBtn">Refresh</button>
+      <button class="btn" id="logoutBtn">Logout</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="stats">
+      <div class="stat">
+        <div class="label">Total Staff PCs</div>
+        <div class="val" id="statTotal">0</div>
+      </div>
+      <div class="stat">
+        <div class="label">Online Now</div>
+        <div class="val" id="statOnline" style="color:var(--emerald);">0</div>
+      </div>
+      <div class="stat">
+        <div class="label">Offline</div>
+        <div class="val" id="statOffline" style="color:var(--muted);">0</div>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <input id="searchInput" type="text" placeholder="Search staff name, hostname, or Peer ID..." />
+      <button class="btn" id="filterAllBtn">All</button>
+      <button class="btn btn-green" id="filterOnlineBtn">Online Only</button>
+    </div>
+
+    <div id="deviceGrid" class="grid"></div>
+  </main>
+</div>
+
+<!-- Live Remote Viewer -->
+<div id="viewerScreen" class="viewer hidden">
+  <div class="viewer-bar">
+    <div style="display:flex; align-items:center; gap:12px;">
+      <span style="color:var(--emerald); font-weight:700;">● LIVE</span>
+      <strong id="viewerTitle"></strong>
+      <span id="viewerStats" style="color:var(--cyan); font-family:Consolas,monospace;">0 FPS • -- ms</span>
+    </div>
+    <div style="display:flex; gap:8px;">
+      <button class="btn btn-primary" id="disconnectBtn">Disconnect</button>
+    </div>
+  </div>
+  <div id="viewerStage" class="viewer-stage" tabindex="0">
+    <div id="viewerMsg" class="viewer-msg">Connecting to staff computer...</div>
+    <img id="viewerImg" class="hidden" draggable="false" />
+  </div>
+</div>
+
+<script>
+  const TOKEN_KEY = 'vvc_admin_token';
+  let token = localStorage.getItem(TOKEN_KEY) || '';
+  let devices = [];
+  let filterOnline = false;
+  let pollTimer = null;
+
+  // Live viewer state
+  let sigWs = null;
+  let streamWs = null;
+  let pingTimer = null;
+  let lastBlobUrl = null;
+  let frameCount = 0;
+  let fpsTimer = null;
+  let currentRtt = 0;
+  let lastMoveSent = 0;
+
+  const $ = id => document.getElementById(id);
+
+  function fmtId(id) {
+    const d = String(id || '').replace(/\D/g, '');
+    if (d.length === 9) return `${d.slice(0,3)} ${d.slice(3,6)} ${d.slice(6,9)}`;
+    return d;
+  }
+
+  function fmtTime(ts) {
+    if (!ts) return '—';
+    const d = new Date(ts * 1000);
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' +
+           d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+
+  function wsBase() {
+    const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    return proto + location.host;
+  }
+
+  function showLogin() {
+    $('loginScreen').classList.remove('hidden');
+    $('dashScreen').classList.add('hidden');
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  function showDash() {
+    $('loginScreen').classList.add('hidden');
+    $('dashScreen').classList.remove('hidden');
+    loadDevices();
+    if (!pollTimer) pollTimer = setInterval(loadDevices, 4000);
+  }
+
+  $('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('loginErr').textContent = '';
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: $('loginUser').value.trim(),
+          password: $('loginPass').value
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        $('loginErr').textContent = data.message || 'Login failed';
+        return;
+      }
+      token = data.token;
+      localStorage.setItem(TOKEN_KEY, token);
+      $('adminLabel').textContent = 'Signed in: ' + data.username;
+      showDash();
+    } catch (err) {
+      $('loginErr').textContent = 'Connection error: ' + err.message;
+    }
+  });
+
+  $('logoutBtn').addEventListener('click', () => {
+    token = '';
+    localStorage.removeItem(TOKEN_KEY);
+    showLogin();
+  });
+  $('refreshBtn').addEventListener('click', loadDevices);
+  $('searchInput').addEventListener('input', renderDevices);
+  $('filterAllBtn').addEventListener('click', () => { filterOnline = false; renderDevices(); });
+  $('filterOnlineBtn').addEventListener('click', () => { filterOnline = true; renderDevices(); });
+
+  async function loadDevices() {
+    if (!token) return showLogin();
+    try {
+      const res = await fetch('/api/admin/devices', {
+        headers: { 'Authorization': 'Bearer ' + token }
+      });
+      if (res.status === 401) {
+        token = '';
+        localStorage.removeItem(TOKEN_KEY);
+        return showLogin();
+      }
+      const data = await res.json();
+      devices = data.devices || [];
+      $('statTotal').textContent = data.total || 0;
+      $('statOnline').textContent = data.online || 0;
+      $('statOffline').textContent = Math.max(0, (data.total || 0) - (data.online || 0));
+      renderDevices();
+    } catch (_) {}
+  }
+
+  function renderDevices() {
+    const q = $('searchInput').value.trim().toLowerCase();
+    const list = devices.filter(d => {
+      if (filterOnline && !d.online) return false;
+      if (!q) return true;
+      return (d.alias || '').toLowerCase().includes(q)
+          || (d.hostname || '').toLowerCase().includes(q)
+          || (d.peer_id || '').includes(q.replace(/\s+/g, ''));
+    });
+
+    const grid = $('deviceGrid');
+    if (!list.length) {
+      grid.innerHTML = '<div class="empty">No staff computers found yet. Open VvcRemote_Rust.exe on staff PCs to appear here automatically.</div>';
+      return;
+    }
+
+    grid.innerHTML = list.map(d => {
+      const title = d.alias || d.hostname || 'Staff Computer';
+      const sub = d.alias && d.hostname ? d.hostname : (d.ip || 'Unknown IP');
+      return `
+        <div class="pc-card ${d.online ? 'online' : ''}">
+          <div class="pc-top">
+            <div>
+              <div class="pc-name">${esc(title)}</div>
+              <div class="pc-host">${esc(sub)}</div>
+            </div>
+            <span class="pill ${d.online ? 'on' : 'off'}">${d.online ? '● Online' : '○ Offline'}</span>
+          </div>
+          <div class="pc-id">
+            <span>${fmtId(d.peer_id)}</span>
+            <button class="btn" style="padding:4px 9px; font-size:11px;" onclick="copyId('${d.peer_id}')">Copy</button>
+          </div>
+          <div class="pc-meta">
+            <span>IP: ${esc(d.ip || '—')}</span>
+            <span>Last: ${fmtTime(d.last_seen)}</span>
+          </div>
+          <div class="pc-actions">
+            <button class="btn btn-primary" ${d.online ? '' : 'disabled'} onclick="remoteConnect('${d.peer_id}', '${escAttr(title)}')">Remote Now</button>
+            <button class="btn" onclick="renameDevice('${d.peer_id}', '${escAttr(d.alias || '')}')">Rename</button>
+            <button class="btn" style="flex:0 0 auto;" onclick="deleteDevice('${d.peer_id}')">✕</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function escAttr(s) {
+    return String(s).replace(/'/g, "\\'").replace(/"/g, '&quot;');
+  }
+
+  window.copyId = async (id) => {
+    try { await navigator.clipboard.writeText(id); } catch (_) {}
+  };
+
+  window.renameDevice = async (id, current) => {
+    const alias = prompt('Enter staff name / label for ' + fmtId(id) + ':', current);
+    if (alias === null) return;
+    await fetch(`/api/admin/devices/${id}/alias`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+      body: JSON.stringify({ alias })
+    });
+    loadDevices();
+  };
+
+  window.deleteDevice = async (id) => {
+    if (!confirm('Remove ' + fmtId(id) + ' from the Admin device list?')) return;
+    await fetch(`/api/admin/devices/${id}`, {
+      method: 'DELETE',
+      headers: { 'Authorization': 'Bearer ' + token }
+    });
+    loadDevices();
+  };
+
+  // --- Built-in Live Remote Viewer ---
+  window.remoteConnect = (peerId, label) => {
+    stopViewer();
+    $('viewerScreen').classList.remove('hidden');
+    $('viewerImg').classList.add('hidden');
+    $('viewerMsg').classList.remove('hidden');
+    $('viewerMsg').textContent = `Connecting to ${label} (${fmtId(peerId)})...`;
+    $('viewerTitle').textContent = `${label} (${fmtId(peerId)})`;
+    $('viewerStats').textContent = '0 FPS • -- ms';
+
+    const adminPeerId = '999000' + String(Math.floor(100 + Math.random() * 899));
+    sigWs = new WebSocket(`${wsBase()}/ws/signal/${adminPeerId}?role=admin`);
+
+    sigWs.onopen = () => {
+      const reqId = 'adm_' + Date.now();
+      sigWs.send(JSON.stringify({
+        type: 'connect_request',
+        to: peerId,
+        request_id: reqId
+      }));
+    };
+
+    sigWs.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'connect_response' && msg.status === 'accepted' && msg.session_id) {
+          startStream(msg.session_id);
+        } else if (msg.type === 'connect_response' && msg.status !== 'accepted') {
+          $('viewerMsg').textContent = 'Connection rejected by target computer.';
+        } else if (msg.type === 'peer_offline') {
+          $('viewerMsg').textContent = 'Staff computer is offline.';
+        }
+      } catch (_) {}
+    };
+
+    sigWs.onerror = () => {
+      $('viewerMsg').textContent = 'Failed to connect signaling channel.';
+    };
+  };
+
+  function startStream(sessionId) {
+    $('viewerMsg').textContent = 'Connected — waiting for screen frame...';
+    streamWs = new WebSocket(`${wsBase()}/ws/relay-stream/${sessionId}?role=client`);
+    streamWs.binaryType = 'arraybuffer';
+
+    frameCount = 0;
+    fpsTimer = setInterval(() => {
+      $('viewerStats').textContent = `${frameCount} FPS • ${currentRtt} ms`;
+      frameCount = 0;
+    }, 1000);
+
+    pingTimer = setInterval(() => {
+      if (streamWs && streamWs.readyState === WebSocket.OPEN) {
+        streamWs.send(JSON.stringify({ type: 'ping', time: Date.now() }));
+      }
+    }, 2000);
+
+    streamWs.onmessage = (ev) => {
+      if (typeof ev.data === 'string') {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'pong' && msg.clientTime) {
+            currentRtt = Math.max(0, Date.now() - msg.clientTime);
+          }
+        } catch (_) {}
+        return;
+      }
+
+      const buf = new Uint8Array(ev.data);
+      const jpg = buf[0] === 1 ? buf.subarray(1) : buf;
+      const blob = new Blob([jpg], { type: 'image/jpeg' });
+      const url = URL.createObjectURL(blob);
+      const img = $('viewerImg');
+      img.src = url;
+      if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
+      lastBlobUrl = url;
+      if (img.classList.contains('hidden')) {
+        img.classList.remove('hidden');
+        $('viewerMsg').classList.add('hidden');
+        $('viewerStage').focus();
+      }
+      frameCount++;
+    };
+
+    streamWs.onclose = () => {
+      $('viewerMsg').classList.remove('hidden');
+      $('viewerMsg').textContent = 'Stream disconnected.';
+    };
+  }
+
+  function stopViewer() {
+    if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+    if (fpsTimer) { clearInterval(fpsTimer); fpsTimer = null; }
+    if (streamWs) { try { streamWs.close(); } catch (_) {} streamWs = null; }
+    if (sigWs) { try { sigWs.close(); } catch (_) {} sigWs = null; }
+    if (lastBlobUrl) { URL.revokeObjectURL(lastBlobUrl); lastBlobUrl = null; }
+    $('viewerScreen').classList.add('hidden');
+  }
+
+  $('disconnectBtn').addEventListener('click', stopViewer);
+
+  function normPos(e) {
+    const img = $('viewerImg');
+    const r = img.getBoundingClientRect();
+    const x = Math.min(1, Math.max(0, (e.clientX - r.left) / (r.width || 1)));
+    const y = Math.min(1, Math.max(0, (e.clientY - r.top) / (r.height || 1)));
+    return { x, y };
+  }
+
+  function sendInp(obj) {
+    if (streamWs && streamWs.readyState === WebSocket.OPEN) {
+      streamWs.send(JSON.stringify(obj));
+    }
+  }
+
+  const imgEl = $('viewerImg');
+  imgEl.addEventListener('mousemove', (e) => {
+    const now = performance.now();
+    if (now - lastMoveSent < 20) return;
+    lastMoveSent = now;
+    const { x, y } = normPos(e);
+    sendInp({ type: 'mousemove', x, y });
+  });
+  imgEl.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    $('viewerStage').focus();
+    const { x, y } = normPos(e);
+    sendInp({ type: 'mousedown', button: e.button, x, y });
+  });
+  imgEl.addEventListener('mouseup', (e) => {
+    const { x, y } = normPos(e);
+    sendInp({ type: 'mouseup', button: e.button, x, y });
+  });
+  imgEl.addEventListener('contextmenu', (e) => e.preventDefault());
+  imgEl.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    sendInp({ type: 'wheel', deltaX: e.deltaX, deltaY: e.deltaY });
+  }, { passive: false });
+
+  $('viewerStage').addEventListener('keydown', (e) => {
+    if ($('viewerScreen').classList.contains('hidden')) return;
+    e.preventDefault();
+    sendInp({ type: 'keydown', code: e.code, key: e.key });
+  });
+  $('viewerStage').addEventListener('keyup', (e) => {
+    if ($('viewerScreen').classList.contains('hidden')) return;
+    e.preventDefault();
+    sendInp({ type: 'keyup', code: e.code, key: e.key });
+  });
+
+  if (token) showDash(); else showLogin();
+</script>
+</body>
+</html>

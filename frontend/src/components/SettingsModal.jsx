@@ -11,7 +11,7 @@ export function SettingsModal({
   onUpdateAutoAccept,
   onToast
 }) {
-  const [fps, setFps] = useState('30');
+  const [fps, setFps] = useState(() => localStorage.getItem('vvc_display_fps') || (hostInfo?.target_fps ? String(hostInfo.target_fps) : '30'));
   const [relayUrl, setRelayUrl] = useState(() => localStorage.getItem('vvc_relay_url') || hostInfo?.cloud_relay_url || 'https://vvc.alwaysdata.net');
   const [relayConnected, setRelayConnected] = useState(hostInfo?.cloud_relay_connected ?? false);
   const [saving, setSaving] = useState(false);
@@ -37,10 +37,18 @@ export function SettingsModal({
   const handleSave = async () => {
     const trimmed = relayUrl.trim();
     localStorage.setItem('vvc_relay_url', trimmed);
+    localStorage.setItem('vvc_display_fps', fps);
     setSaving(true);
     try {
       await updateRelayUrl(trimmed);
-      if (onToast) onToast('Relay server updated and reconnected', 'success');
+      try {
+        await fetch('/api/settings/display', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fps: parseInt(fps, 10) })
+        });
+      } catch (_) {}
+      if (onToast) onToast('Settings updated and reconnected', 'success');
     } catch (_) {
       if (onToast) onToast('Settings saved to browser', 'info');
     } finally {

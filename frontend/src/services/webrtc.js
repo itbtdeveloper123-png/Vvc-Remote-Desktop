@@ -48,6 +48,9 @@ export class RemoteStreamSession {
     this.canvasElement = null;
     this.canvasCtx = null;
     this._connectTimeout = null;
+    this._isRenderingFrame = false;
+    this._lastRenderStart = 0;
+    this._userDisconnected = false;
   }
 
   attachElements(videoElem, canvasElem) {
@@ -72,16 +75,21 @@ export class RemoteStreamSession {
     }, 7000);
 
     try {
-      // 1. Fetch ICE servers from host or use Google & Cloudflare STUN for WAN NAT Traversal
+      // 1. Fetch ICE servers from host or use Google & Cloudflare STUN + Metered TURN for WAN NAT Traversal
       let iceServers = [
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun2.l.google.com:19302' },
-        { urls: 'stun:stun3.l.google.com:19302' },
-        { urls: 'stun:stun4.l.google.com:19302' },
         { urls: 'stun:stun.cloudflare.com:3478' },
-        { urls: 'stun:stun.services.mozilla.com' },
-        { urls: 'stun:stun.syncthing.net:3478' }
+        { urls: 'stun:relay.metered.ca:80' },
+        {
+          urls: [
+            'turn:relay.metered.ca:80',
+            'turn:relay.metered.ca:443',
+            'turn:relay.metered.ca:443?transport=tcp'
+          ],
+          username: 'openrelayproject',
+          credential: 'openrelayproject'
+        }
       ];
       try {
         const infoRes = await fetch('/api/info', {
@@ -264,24 +272,49 @@ export class RemoteStreamSession {
           // Binary JPEG frame packet: [0x01] + [jpeg bytes]
           const view = new Uint8Array(e.data);
           if (view[0] === 0x01 && this.canvasCtx) {
+            // Guard: If canvas/GPU is busy drawing previous frame, drop this intermediate frame to prevent browser freeze
+            const now = performance.now();
+            if (this._isRenderingFrame && (now - this._lastRenderStart < 150)) {
+              return;
+            }
+            this._isRenderingFrame = true;
+            this._lastRenderStart = now;
             const blob = new Blob([view.subarray(1)], { type: 'image/jpeg' });
             createImageBitmap(blob).then((bmp) => {
-              if (this.canvasElement) {
-                if (this.canvasElement.width !== bmp.width || this.canvasElement.height !== bmp.height) {
-                  this.canvasElement.width = bmp.width;
-                  this.canvasElement.height = bmp.height;
-                  this.onFrameUpdate(bmp.width, bmp.height);
+              try {
+                if (this.canvasElement) {
+                  if (this.canvasElement.width !== bmp.width || this.canvasElement.height !== bmp.height) {
+                    this.canvasElement.width = bmp.width;
+                    this.canvasElement.height = bmp.height;
+                    this.nativeWidth = bmp.width;
+                    this.nativeHeight = bmp.height;
+                    this.onFrameUpdate(bmp.width, bmp.height);
+                  }
+                  this.canvasCtx.drawImage(bmp, 0, 0);
+                  this._frameCount++;
                 }
-                this.canvasCtx.drawImage(bmp, 0, 0);
-                this._frameCount++;
+              } finally {
+                // CRITICAL: Must close ImageBitmap immediately to prevent GPU memory leak and tab freeze!
+                bmp.close();
+                this._isRenderingFrame = false;
               }
-            }).catch(() => {});
+            }).catch(() => {
+              this._isRenderingFrame = false;
+            });
           }
         }
       };
 
       this.ws.onclose = () => {
-        if (this.isConnected) {
+        if (!this._userDisconnected && this.isConnected) {
+          console.warn('[Stream] WebSocket disconnected. Auto-reconnecting in 1.5s...');
+          this.ws = null;
+          setTimeout(() => {
+            if (!this._userDisconnected) {
+              this._fallbackToWebSocket();
+            }
+          }, 1500);
+        } else {
           this.isConnected = false;
           this.onStatusChange('disconnected');
         }
@@ -375,6 +408,7 @@ export class RemoteStreamSession {
   }
 
   disconnect() {
+    this._userDisconnected = true;
     if (this._connectTimeout) {
       clearTimeout(this._connectTimeout);
       this._connectTimeout = null;
