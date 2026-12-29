@@ -106,7 +106,7 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
     let latest_clean = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
     let available = is_newer(&latest_clean, CURRENT_VERSION);
 
-    // Prefer VvcRemote_Rust.exe, otherwise any .exe containing VvcRemote
+    // Prefer VvcRemote_Rust.exe, otherwise any .exe containing VvcRemote (excluding Setup)
     let asset = release
         .assets
         .iter()
@@ -114,7 +114,7 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
         .or_else(|| {
             release.assets.iter().find(|a| {
                 let n = a.name.to_lowercase();
-                n.ends_with(".exe") && n.contains("vvcremote")
+                n.ends_with(".exe") && n.contains("vvcremote") && !n.contains("setup")
             })
         });
 
@@ -182,7 +182,7 @@ pub async fn download_and_install(download_url: Option<String>) -> Value {
     };
 
     let bytes = match resp.bytes().await {
-        Ok(b) if b.len() > 100_000 => b,
+        Ok(b) if b.len() > 500_000 => b,
         Ok(_) => {
             return json!({
                 "success": false,
@@ -210,36 +210,60 @@ pub async fn download_and_install(download_url: Option<String>) -> Value {
 
     let pid = std::process::id();
     let is_bg = std::env::args().any(|a| a == "--background" || a == "--minimized");
-    let launch_args = if is_bg { " --background" } else { "" };
-    let bat_path = temp_dir.join("vvc_self_update.bat");
+    let launch_arg = if is_bg { " -ArgumentList '--background'" } else { "" };
+    let ps_path = temp_dir.join("vvc_self_update.ps1");
+    let log_path = temp_dir.join("vvc_update.log");
 
-    let bat_content = format!(
-        "@echo off\r\n\
-         :wait\r\n\
-         tasklist /FI \"PID eq {pid}\" 2>NUL | find /I \"{pid}\" >NUL\r\n\
-         if not errorlevel 1 (\r\n\
-           timeout /t 1 /nobreak >NUL\r\n\
-           goto wait\r\n\
-         )\r\n\
-         timeout /t 1 /nobreak >NUL\r\n\
-         move /Y \"{new_exe}\" \"{target_exe}\" >NUL\r\n\
-         start \"\" \"{target_exe}\"{launch_args}\r\n\
-         del \"%~f0\"\r\n",
+    // Robust PowerShell updater: waits for PID exit, retries Copy-Item across drives, logs result, and relaunches.
+    let ps_content = format!(
+        "$ErrorActionPreference = 'Continue'\r\n\
+         $log = '{log}'\r\n\
+         \"[$(Get-Date)] Starting update for PID {pid}\" | Out-File -FilePath $log -Append\r\n\
+         for ($i = 0; $i -lt 30; $i++) {{\r\n\
+           if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }}\r\n\
+           Start-Sleep -Milliseconds 300\r\n\
+         }}\r\n\
+         Start-Sleep -Milliseconds 700\r\n\
+         $copied = $false\r\n\
+         for ($i = 0; $i -lt 15; $i++) {{\r\n\
+           try {{\r\n\
+             Copy-Item -Path '{new_exe}' -Destination '{target_exe}' -Force -ErrorAction Stop\r\n\
+             $copied = $true\r\n\
+             break\r\n\
+           }} catch {{\r\n\
+             \"[$(Get-Date)] Copy retry $i failed: $_\" | Out-File -FilePath $log -Append\r\n\
+             Start-Sleep -Milliseconds 500\r\n\
+           }}\r\n\
+         }}\r\n\
+         if ($copied) {{\r\n\
+           \"[$(Get-Date)] Update copied successfully!\" | Out-File -FilePath $log -Append\r\n\
+           Remove-Item -Path '{new_exe}' -Force -ErrorAction SilentlyContinue\r\n\
+         }}\r\n\
+         Start-Process -FilePath '{target_exe}'{launch_arg}\r\n\
+         Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\r\n",
+        log = log_path.display().to_string().replace('\'', "''"),
         pid = pid,
-        new_exe = new_exe.display(),
-        target_exe = current_exe.display(),
-        launch_args = launch_args
+        new_exe = new_exe.display().to_string().replace('\'', "''"),
+        target_exe = current_exe.display().to_string().replace('\'', "''"),
+        launch_arg = launch_arg
     );
 
-    if let Err(e) = std::fs::write(&bat_path, bat_content) {
+    if let Err(e) = std::fs::write(&ps_path, ps_content) {
         return json!({ "success": false, "message": format!("Failed creating updater script: {e}") });
     }
 
-    // Spawn hidden updater script (no CMD window flash) and exit cleanly shortly after.
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let spawn_res = Command::new("cmd")
-        .args(["/C", &bat_path.display().to_string()])
+    let spawn_res = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+            &ps_path.display().to_string(),
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 

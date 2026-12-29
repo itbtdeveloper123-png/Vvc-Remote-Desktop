@@ -86,7 +86,7 @@ impl Default for PersistedData {
             allow_mouse: true,
             allow_keyboard: true,
             target_fps: 25,
-            jpeg_quality: 68,
+            jpeg_quality: 80,
             account_name: String::new(),
             account_role: String::new(),
             admin_token: String::new(),

@@ -177,7 +177,7 @@ export default function App() {
     // Refresh host ping every 8 seconds
     const pingInterval = setInterval(loadHostInfo, 8000);
 
-    // Check GitHub Releases for app updates (on startup + every 6 hours)
+    // Check GitHub Releases for mandatory app updates (on startup + every 30 minutes)
     const checkAppUpdate = async () => {
       try {
         const res = await fetch('/api/update/check');
@@ -189,8 +189,8 @@ export default function App() {
         }
       } catch (_) {}
     };
-    const updateTimeout = setTimeout(checkAppUpdate, 4000);
-    const updateInterval = setInterval(checkAppUpdate, 6 * 60 * 60 * 1000);
+    const updateTimeout = setTimeout(checkAppUpdate, 2000);
+    const updateInterval = setInterval(checkAppUpdate, 30 * 60 * 1000);
 
     return () => {
       clearInterval(incomingInterval);
@@ -720,52 +720,79 @@ export default function App() {
         onToast={showToast}
       />
 
-      {/* GitHub Auto-Update Banner */}
-      {updateInfo && updateInfo.update_available && !updateDismissed && (
+      {/* Mandatory Full-Screen GitHub Auto-Update Modal (Cannot be dismissed) */}
+      {updateInfo && updateInfo.update_available && (
         <div
           style={{
             position: 'fixed',
-            right: '18px',
-            bottom: '44px',
-            zIndex: 9999,
-            background: 'rgba(19, 25, 39, 0.96)',
-            border: '1px solid rgba(239, 68, 68, 0.55)',
-            borderRadius: '14px',
-            padding: '14px 16px',
-            width: '320px',
-            boxShadow: '0 14px 40px rgba(0,0,0,0.55)',
-            backdropFilter: 'blur(12px)',
-            color: '#f8fafc',
+            inset: 0,
+            zIndex: 99999,
+            background: 'rgba(5, 7, 12, 0.92)',
+            backdropFilter: 'blur(16px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '24px',
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-            <strong style={{ fontSize: '13.5px', color: '#f8fafc' }}>
-              Update Available: v{updateInfo.latest_version}
-            </strong>
-            <span style={{ fontSize: '11px', color: '#94a3b8' }}>
-              v{updateInfo.current_version}
-            </span>
-          </div>
-          <div style={{ fontSize: '12px', color: '#cbd5e1', marginBottom: '12px', lineHeight: '1.4' }}>
-            មានជំនាន់ថ្មីនៅលើ GitHub។ ចុច Update ដើម្បីទាញយក និង Restart ស្វ័យប្រវត្តិ!
-          </div>
-          <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-            <button
-              type="button"
-              disabled={updating}
-              onClick={() => setUpdateDismissed(true)}
+          <div
+            style={{
+              width: '100%',
+              maxWidth: '460px',
+              background: '#131927',
+              border: '1px solid rgba(239, 68, 68, 0.65)',
+              borderRadius: '20px',
+              padding: '32px 28px',
+              boxShadow: '0 24px 80px rgba(0,0,0,0.75)',
+              color: '#f8fafc',
+              textAlign: 'center',
+            }}
+          >
+            <div
               style={{
-                background: 'rgba(255,255,255,0.06)',
-                border: '1px solid rgba(255,255,255,0.12)',
-                color: '#cbd5e1',
-                borderRadius: '8px',
-                padding: '7px 12px',
-                fontSize: '12px',
-                cursor: 'pointer',
+                width: '60px',
+                height: '60px',
+                borderRadius: '14px',
+                background: '#fff',
+                padding: '5px',
+                margin: '0 auto 16px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
               }}
             >
-              Later
-            </button>
+              <img src="/icon.png" alt="Vvc Remote" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+            </div>
+
+            <div
+              style={{
+                display: 'inline-block',
+                fontSize: '11px',
+                fontWeight: 700,
+                letterSpacing: '0.06em',
+                textTransform: 'uppercase',
+                padding: '4px 12px',
+                borderRadius: '99px',
+                background: 'rgba(239, 68, 68, 0.16)',
+                color: '#f87171',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                marginBottom: '12px',
+              }}
+            >
+              Required Update
+            </div>
+
+            <h2 style={{ fontSize: '22px', fontWeight: 800, margin: '0 0 8px', color: '#fff' }}>
+              Update Available: v{updateInfo.latest_version}
+            </h2>
+            <div style={{ fontSize: '12.5px', color: '#94a3b8', marginBottom: '16px' }}>
+              Current version: <strong>v{updateInfo.current_version}</strong> → New version: <strong style={{ color: '#10b981' }}>v{updateInfo.latest_version}</strong>
+            </div>
+
+            <p style={{ fontSize: '13.5px', color: '#cbd5e1', lineHeight: 1.6, margin: '0 0 24px' }}>
+              មានជំនាន់ថ្មីនៅលើ GitHub! តម្រូវឱ្យធ្វើបច្ចុប្បន្នភាពជាដាច់ខាត ដើម្បីបន្តប្រើប្រាស់កម្មវិធី។ ចុចប៊ូតុងខាងក្រោមដើម្បីទាញយក និង Restart ស្វ័យប្រវត្តិ។
+            </p>
+
             <button
               type="button"
               disabled={updating}
@@ -780,7 +807,7 @@ export default function App() {
                   });
                   const data = await res.json();
                   if (data && data.success) {
-                    showToast('Update ready! Restarting app...', 'success');
+                    showToast('Update downloaded! Restarting app...', 'success');
                   } else {
                     showToast(data?.message || 'Update failed', 'error');
                     setUpdating(false);
@@ -791,17 +818,19 @@ export default function App() {
                 }
               }}
               style={{
+                width: '100%',
                 background: '#ef4444',
                 border: 'none',
                 color: '#fff',
-                borderRadius: '8px',
-                padding: '7px 14px',
-                fontSize: '12px',
+                borderRadius: '12px',
+                padding: '13px 18px',
+                fontSize: '14.5px',
                 fontWeight: 700,
                 cursor: updating ? 'wait' : 'pointer',
+                boxShadow: '0 8px 24px rgba(239,68,68,0.35)',
               }}
             >
-              {updating ? 'Updating...' : 'Update Now'}
+              {updating ? 'Downloading & Installing Update...' : `Update Now to v${updateInfo.latest_version}`}
             </button>
           </div>
         </div>

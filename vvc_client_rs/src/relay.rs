@@ -377,12 +377,12 @@ fn spawn_host_stream(runtime: AppRuntime, ws_base: String, session_id: String) {
             }
             let t0 = Instant::now();
             let fps = runtime.target_fps.load(Ordering::Relaxed).clamp(1, 30);
-            let quality = runtime.jpeg_quality.load(Ordering::Relaxed).clamp(40, 90);
+            let quality = runtime.jpeg_quality.load(Ordering::Relaxed).clamp(70, 92);
             let interval = Duration::from_secs_f64(1.0 / fps as f64);
             let force = first_frame || last_sent.elapsed() >= Duration::from_millis(2500);
 
             let res = tokio::task::spawn_blocking(move || {
-                capture_screen_jpeg_if_changed(1280, quality, prev_hash, force)
+                capture_screen_jpeg_if_changed(1920, quality, prev_hash, force)
             })
             .await
             .ok()
