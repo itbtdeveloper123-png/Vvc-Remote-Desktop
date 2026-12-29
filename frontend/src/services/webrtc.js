@@ -269,12 +269,13 @@ export class RemoteStreamSession {
             }
           } catch (_) {}
         } else if (e.data instanceof ArrayBuffer) {
-          // Binary JPEG frame packet: [0x01] + [jpeg bytes]
           const view = new Uint8Array(e.data);
-          if (view[0] === 0x01 && this.canvasCtx) {
-            // Guard: If canvas/GPU is busy drawing previous frame, drop this intermediate frame to prevent browser freeze
+          if (!this.canvasCtx || view.length < 2) return;
+
+          if (view[0] === 0x01) {
+            // Full JPEG frame packet: [0x01] + [jpeg bytes]
             const now = performance.now();
-            if (this._isRenderingFrame && (now - this._lastRenderStart < 150)) {
+            if (this._isRenderingFrame && (now - this._lastRenderStart < 120)) {
               return;
             }
             this._isRenderingFrame = true;
@@ -294,13 +295,58 @@ export class RemoteStreamSession {
                   this._frameCount++;
                 }
               } finally {
-                // CRITICAL: Must close ImageBitmap immediately to prevent GPU memory leak and tab freeze!
                 bmp.close();
                 this._isRenderingFrame = false;
               }
             }).catch(() => {
               this._isRenderingFrame = false;
             });
+          } else if (view[0] === 0x02 && view.length >= 7) {
+            // AnyDesk-style dirty-rect tile delta packet:
+            // [0x02][u16 LE width][u16 LE height][u16 LE count] + count * [u16 x][u16 y][u16 w][u16 h][u32 len][jpeg]
+            const dv = new DataView(e.data);
+            const frameW = dv.getUint16(1, true);
+            const frameH = dv.getUint16(3, true);
+            const count = dv.getUint16(5, true);
+            if (this.canvasElement && (this.canvasElement.width !== frameW || this.canvasElement.height !== frameH)) {
+              this.canvasElement.width = frameW;
+              this.canvasElement.height = frameH;
+              this.nativeWidth = frameW;
+              this.nativeHeight = frameH;
+              this.onFrameUpdate(frameW, frameH);
+            }
+
+            let offset = 7;
+            const tasks = [];
+            for (let i = 0; i < count; i++) {
+              if (offset + 12 > view.length) break;
+              const x = dv.getUint16(offset, true);
+              const y = dv.getUint16(offset + 2, true);
+              const w = dv.getUint16(offset + 4, true);
+              const h = dv.getUint16(offset + 6, true);
+              const len = dv.getUint32(offset + 8, true);
+              offset += 12;
+              if (offset + len > view.length) break;
+              const tileBytes = view.subarray(offset, offset + len);
+              offset += len;
+              const blob = new Blob([tileBytes], { type: 'image/jpeg' });
+              tasks.push(
+                createImageBitmap(blob).then((bmp) => ({ bmp, x, y, w, h })).catch(() => null)
+              );
+            }
+            if (tasks.length > 0) {
+              Promise.all(tasks).then((decoded) => {
+                for (const item of decoded) {
+                  if (!item) continue;
+                  try {
+                    this.canvasCtx.drawImage(item.bmp, item.x, item.y, item.w, item.h);
+                  } finally {
+                    item.bmp.close();
+                  }
+                }
+                this._frameCount++;
+              });
+            }
           }
         }
       };

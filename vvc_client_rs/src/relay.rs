@@ -16,7 +16,7 @@ use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, Message},
 };
 
-use crate::capture::ScreenCapturer;
+use crate::capture::{EncodedFrame, ScreenCapturer};
 use crate::input::handle_input_message;
 use crate::store::{generate_pin, PersistedData};
 
@@ -376,41 +376,42 @@ fn spawn_host_stream(runtime: AppRuntime, ws_base: String, session_id: String) {
             .name("vvc-capture".to_string())
             .spawn(move || {
                 let mut capturer = ScreenCapturer::new();
-                let mut prev_hash: u64 = 0;
-                let mut last_change = Instant::now();
-                let mut last_sent = Instant::now() - Duration::from_secs(10);
+                let mut last_motion = Instant::now();
                 let mut first_frame = true;
                 let mut needs_sharp_refresh = false;
 
                 while !cap_stop.load(Ordering::Relaxed) {
                     if cap_in_flight.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(4));
+                        std::thread::sleep(Duration::from_millis(3));
                         continue;
                     }
                     let t0 = Instant::now();
-                    let fps = cap_rt.target_fps.load(Ordering::Relaxed).clamp(15, 30);
+                    let fps = cap_rt.target_fps.load(Ordering::Relaxed).clamp(20, 45);
                     let interval = Duration::from_secs_f64(1.0 / fps as f64);
 
-                    // Two-stage adaptive quality (like AnyDesk/RustDesk):
-                    // - While moving/dragging: Q65 for fast, smooth high FPS
-                    // - 300ms after motion stops: one crisp Q92 refinement frame for razor-sharp text!
-                    let idle_ms = last_change.elapsed().as_millis();
-                    let do_sharp_refresh = needs_sharp_refresh && idle_ms >= 300;
-                    let force = first_frame || do_sharp_refresh || last_sent.elapsed() >= Duration::from_millis(2500);
-                    let quality = if do_sharp_refresh { 92 } else { 65 };
+                    // AnyDesk-style dirty-rect tile streaming:
+                    // - Motion delta tiles are tiny (1-5 KB) so we can keep them super crisp (Q80)!
+                    // - 350ms after motion stops: send one crisp full keyframe at Q92 for razor-sharp text.
+                    let do_sharp_refresh =
+                        needs_sharp_refresh && last_motion.elapsed().as_millis() >= 350;
+                    let force_full = first_frame || do_sharp_refresh;
+                    let quality = if do_sharp_refresh { 92 } else { 80 };
 
-                    if let Some((pkt, new_hash)) =
-                        capturer.capture_if_changed(1920, quality, prev_hash, force)
-                    {
-                        if new_hash != prev_hash {
-                            last_change = Instant::now();
-                            needs_sharp_refresh = true;
-                        } else if do_sharp_refresh {
-                            needs_sharp_refresh = false;
-                        }
-                        prev_hash = new_hash;
+                    if let Some(frame) = capturer.capture_delta(quality, force_full) {
+                        let pkt = match frame {
+                            EncodedFrame::Full { packet, .. } => {
+                                if do_sharp_refresh {
+                                    needs_sharp_refresh = false;
+                                }
+                                packet
+                            }
+                            EncodedFrame::Delta { packet, .. } => {
+                                last_motion = Instant::now();
+                                needs_sharp_refresh = true;
+                                packet
+                            }
+                        };
                         first_frame = false;
-                        last_sent = Instant::now();
                         cap_in_flight.store(true, Ordering::Relaxed);
                         *cap_frame.lock().unwrap() = Some(pkt);
                         cap_notify.notify_one();
