@@ -14,8 +14,8 @@ use crate::dxgi_capture::{DxgiCaptureStatus, DxgiCapturer};
 const TILE_SIZE: usize = 128;
 
 pub enum EncodedFrame {
-    Full { packet: Vec<u8>, dirty_tiles: usize },
-    Delta { packet: Vec<u8>, dirty_tiles: usize },
+    Full { packet: Vec<u8> },
+    Delta { packet: Vec<u8> },
 }
 
 /// High-performance Win32 GDI capturer with AnyDesk-style dirty-rectangle tile diffing.
@@ -343,10 +343,7 @@ impl ScreenCapturer {
             let pkt = self.encode_full_frame(sw, sh, quality)?;
             self.prev_bgra.copy_from_slice(&self.bgra);
             self.has_prev = true;
-            return Some(EncodedFrame::Full {
-                packet: pkt,
-                dirty_tiles: 0,
-            });
+            return Some(EncodedFrame::Full { packet: pkt });
         }
 
         // Scan 128x128 tile grid
@@ -375,10 +372,7 @@ impl ScreenCapturer {
         if dirty.len() * 100 > total_tiles * 60 {
             let pkt = self.encode_full_frame(sw, sh, quality)?;
             self.prev_bgra.copy_from_slice(&self.bgra);
-            return Some(EncodedFrame::Full {
-                packet: pkt,
-                dirty_tiles: dirty.len(),
-            });
+            return Some(EncodedFrame::Full { packet: pkt });
         }
 
         // Encode ONLY dirty tiles into [0x02] packet
@@ -430,7 +424,6 @@ impl ScreenCapturer {
 
         Some(EncodedFrame::Delta {
             packet: self.out_buf.clone(),
-            dirty_tiles: dirty.len(),
         })
     }
 

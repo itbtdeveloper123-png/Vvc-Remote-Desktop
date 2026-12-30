@@ -1,5 +1,5 @@
 use std::sync::OnceLock;
-use windows::core::{GUID, Interface};
+use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::{
     IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MFCreateMediaType,
     MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSampleExtension_CleanPoint,

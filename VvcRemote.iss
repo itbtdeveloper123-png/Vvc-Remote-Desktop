@@ -2,7 +2,7 @@
 ; Builds a lightweight, silent-autostart Windows installer with custom logo icon.
 
 #define MyAppName "Vvc Remote"
-#define MyAppVersion "2.6.0"
+#define MyAppVersion "2.7.0"
 #define MyAppPublisher "IT VVC"
 #define MyAppURL "https://github.com/itbtdeveloper123-png/Vvc-Remote-Desktop"
 #define MyAppExeName "VvcRemote_Rust.exe"
@@ -56,8 +56,13 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 ; Trust IT VVC certificate automatically so future checks show Publisher: IT VVC (no PowerShell needed)
 Filename: "certutil.exe"; Parameters: "-user -addstore -f Root ""{app}\IT_VVC_Trust.cer"""; Flags: runhidden waituntilterminated skipifdoesntexist
+; Best-effort firewall rule for Direct P2P (1-Hop) port 8810 (succeeds when elevated; app falls back to Relay otherwise)
+Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""VvcRemote-DirectP2P-8810"" dir=in action=allow protocol=TCP localport=8810"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName} now"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--background"; Flags: nowait skipifnotsilent
+
+[UninstallRun]
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""VvcRemote-DirectP2P-8810"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveVvcFirewall8810"
 
 [Code]
 function InitializeSetup(): Boolean;

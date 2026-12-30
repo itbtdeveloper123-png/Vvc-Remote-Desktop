@@ -319,17 +319,18 @@ fn spawn_capture_thread(
                 let do_sharp_refresh =
                     needs_sharp_refresh && last_motion.elapsed().as_millis() >= 350;
                 let force_full = first_frame || do_sharp_refresh;
-                let quality = if do_sharp_refresh { 92 } else { 80 };
+                let user_q = cap_rt.jpeg_quality.load(Ordering::Relaxed).clamp(60, 90);
+                let quality = if do_sharp_refresh { 92 } else { user_q };
 
                 if let Some(frame) = capturer.capture_delta(quality, force_full) {
                     let pkt = match frame {
-                        EncodedFrame::Full { packet, .. } => {
+                        EncodedFrame::Full { packet } => {
                             if do_sharp_refresh {
                                 needs_sharp_refresh = false;
                             }
                             packet
                         }
-                        EncodedFrame::Delta { packet, .. } => {
+                        EncodedFrame::Delta { packet } => {
                             last_motion = Instant::now();
                             needs_sharp_refresh = true;
                             packet
